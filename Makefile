@@ -1,42 +1,32 @@
-.PHONY: infra-up infra-down migrate build test lint
+.PHONY: build test test-db lint fmt run migrate compose-up compose-down collector-test
 
-SERVICES := duplicate-detector event-manager merge-worker fact-checker editor formatter publisher analytics memory-manager admin-bot api-gateway ai-orchestrator newsroom-mcp source-registry
-
-MIGRATIONS_DIR = migrations
-POSTGRES_DSN ?= postgres://newsroom:changeme@localhost:5432/newsroom?sslmode=disable
-
-infra-up:
-	docker compose -f deployments/docker-compose.yml --env-file deployments/.env.example up -d postgres redis nats
-
-infra-down:
-	docker compose -f deployments/docker-compose.yml down
-
-migrate:
-	go run github.com/pressly/goose/v3/cmd/goose@v3.24.1 -dir $(MIGRATIONS_DIR) postgres "$(POSTGRES_DSN)" up
+DB_URL ?= postgres://newsroom@localhost:55432/newsroom_test?sslmode=disable&host=/tmp
+COMPOSE = docker compose -f deployments/docker-compose.yml --env-file deployments/.env
 
 build:
-	@for svc in $(SERVICES); do \
-		echo "Building $$svc..."; \
-		go build -o bin/$$svc ./cmd/$$svc; \
-	done
+	go build -o bin/newsroom ./cmd/newsroom
 
 test:
-	go test ./...
+	go test -race -count=1 ./...
+
+# Integration tests against a real Postgres with pgvector.
+test-db:
+	TEST_DATABASE_URL="$(DB_URL)" go test -race -count=1 ./...
 
 lint:
 	golangci-lint run ./...
 
+fmt:
+	gofmt -w cmd internal
+
+collector-test:
+	cd services/telethon-collector && python -m unittest discover -s tests -v
+
+migrate:
+	go run ./cmd/newsroom migrate up
+
 compose-up:
-	docker compose -f deployments/docker-compose.yml --env-file deployments/.env.example up -d --build
+	$(COMPOSE) up -d --build
 
 compose-down:
-	docker compose -f deployments/docker-compose.yml down
-
-ci-test:
-	go test -race -count=1 ./...
-
-ci-build:
-	bash scripts/ci/build-go.sh
-
-ci-docker:
-	bash scripts/ci/docker-build.sh
+	$(COMPOSE) down

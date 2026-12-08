@@ -1,0 +1,241 @@
+// Package config loads runtime configuration from environment variables.
+// Secrets are only ever read from the environment, never from files in git.
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the full runtime configuration of the newsroom service.
+type Config struct {
+	DatabaseURL string
+	HTTPAddr    string
+	LogLevel    string
+	MediaDir    string
+	// ChannelsFile overrides the embedded channel profiles when set.
+	ChannelsFile string
+	Timezone     string
+
+	// Tokens for the HTTP API. Empty token disables the corresponding API.
+	APIToken    string
+	IngestToken string
+
+	// Telegram Bot API.
+	BotToken       string
+	BotAPIBase     string
+	AdminUserIDs   []int64
+	AlertChatID    int64
+	DryRun         bool
+	PublishEnabled bool
+
+	// LLM routing. Each list is "provider:model" in priority order.
+	OpenAIKey          string
+	XAIKey             string
+	OpenRouterKey      string
+	OpenAIBaseURL      string
+	XAIBaseURL         string
+	OpenRouterBaseURL  string
+	ClassifierModels   []string
+	WriterModels       []string
+	VisionModels       []string
+	InsightModels      []string
+	EmbeddingModel     string
+	EmbeddingDims      int
+	ImageModel         string
+	ImageEnabled       bool
+	ReasoningEffort    string
+	LLMTimeout         time.Duration
+	DailyBudgetUSD     float64
+	ModelPricesJSON    string
+	WatermarkCheck     bool
+	UncheckedPhotoKeep bool
+
+	// Pipeline tuning.
+	CollectWindow       time.Duration
+	DedupWindow         time.Duration
+	DedupHigh           float64
+	DedupLow            float64
+	LexicalDedupHigh    float64
+	MaxChannelsPerStory int
+	Workers             int
+
+	// Watchdogs.
+	CollectorStaleAfter time.Duration
+	SilenceAlertAfter   time.Duration
+
+	// X (Twitter) source, disabled by default.
+	XEnabled      bool
+	XBearerToken  string
+	XUsernames    []string
+	XListID       string
+	XPollInterval time.Duration
+	XAPIBase      string
+}
+
+// Load reads configuration from the environment.
+func Load() (*Config, error) {
+	c := &Config{
+		DatabaseURL:  env("DATABASE_URL", env("POSTGRES_DSN", "")),
+		HTTPAddr:     env("HTTP_ADDR", ":8080"),
+		LogLevel:     env("LOG_LEVEL", "info"),
+		MediaDir:     env("MEDIA_DIR", "/data/media"),
+		ChannelsFile: env("CHANNELS_FILE", ""),
+		Timezone:     env("NEWSROOM_TZ", "Europe/Moscow"),
+
+		APIToken:    env("API_TOKEN", ""),
+		IngestToken: env("INGEST_TOKEN", ""),
+
+		BotToken:       env("TELEGRAM_BOT_TOKEN", ""),
+		BotAPIBase:     env("TELEGRAM_API_BASE", "https://api.telegram.org"),
+		DryRun:         envBool("DRY_RUN", false),
+		PublishEnabled: envBool("PUBLISH_ENABLED", true),
+
+		OpenAIKey:          env("OPENAI_API_KEY", ""),
+		XAIKey:             env("XAI_API_KEY", ""),
+		OpenRouterKey:      env("OPENROUTER_API_KEY", ""),
+		OpenAIBaseURL:      env("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+		XAIBaseURL:         env("XAI_BASE_URL", "https://api.x.ai/v1"),
+		OpenRouterBaseURL:  env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+		ClassifierModels:   envList("LLM_CLASSIFIER_MODELS", "openrouter:openai/gpt-6-luna,openrouter:x-ai/grok-4.3"),
+		WriterModels:       envList("LLM_WRITER_MODELS", "openrouter:openai/gpt-6.1-terra,openrouter:x-ai/grok-4.3"),
+		VisionModels:       envList("LLM_VISION_MODELS", "openrouter:openai/gpt-6-luna,openrouter:x-ai/grok-4.3"),
+		InsightModels:      envList("LLM_INSIGHT_MODELS", "openrouter:openai/gpt-6.1-terra,openrouter:x-ai/grok-4.3"),
+		EmbeddingModel:     env("EMBEDDING_MODEL", "openrouter:openai/text-embedding-3-small"),
+		EmbeddingDims:      envInt("EMBEDDING_DIMENSIONS", 1536),
+		ImageModel:         env("IMAGE_MODEL", "xai:grok-imagine-image"),
+		ImageEnabled:       envBool("IMAGE_GENERATION_ENABLED", false),
+		ReasoningEffort:    env("LLM_REASONING_EFFORT", "low"),
+		LLMTimeout:         envDuration("LLM_TIMEOUT", 90*time.Second),
+		DailyBudgetUSD:     envFloat("LLM_DAILY_BUDGET_USD", 3),
+		ModelPricesJSON:    env("LLM_MODEL_PRICES", ""),
+		WatermarkCheck:     envBool("WATERMARK_CHECK_ENABLED", true),
+		UncheckedPhotoKeep: envBool("KEEP_UNCHECKED_PHOTOS", false),
+
+		CollectWindow:       envDuration("COLLECT_WINDOW", 3*time.Minute),
+		DedupWindow:         envDuration("DEDUP_WINDOW", 48*time.Hour),
+		DedupHigh:           envFloat("DEDUP_COSINE_HIGH", 0.90),
+		DedupLow:            envFloat("DEDUP_COSINE_LOW", 0.80),
+		LexicalDedupHigh:    envFloat("DEDUP_LEXICAL_HIGH", 0.55),
+		MaxChannelsPerStory: envInt("ROUTE_MAX_CHANNELS", 2),
+		Workers:             envInt("WORKERS", 4),
+
+		CollectorStaleAfter: envDuration("COLLECTOR_STALE_AFTER", 10*time.Minute),
+		SilenceAlertAfter:   envDuration("SILENCE_ALERT_AFTER", 24*time.Hour),
+
+		XEnabled:      envBool("X_ENABLED", false),
+		XBearerToken:  env("X_BEARER_TOKEN", ""),
+		XUsernames:    envList("X_USERNAMES", ""),
+		XListID:       env("X_LIST_ID", ""),
+		XPollInterval: envDuration("X_POLL_INTERVAL", 10*time.Minute),
+		XAPIBase:      env("X_API_BASE", "https://api.x.com/2"),
+	}
+	var err error
+	if c.AdminUserIDs, err = envInt64List("ADMIN_TELEGRAM_USER_IDS"); err != nil {
+		return nil, err
+	}
+	if v := env("ALERT_TELEGRAM_CHAT_ID", ""); v != "" {
+		if c.AlertChatID, err = strconv.ParseInt(v, 10, 64); err != nil {
+			return nil, fmt.Errorf("ALERT_TELEGRAM_CHAT_ID: %w", err)
+		}
+	}
+	return c, c.Validate()
+}
+
+// Validate checks invariants that would otherwise fail late.
+func (c *Config) Validate() error {
+	if c.DatabaseURL == "" {
+		return fmt.Errorf("DATABASE_URL is required")
+	}
+	if c.DedupLow > c.DedupHigh {
+		return fmt.Errorf("DEDUP_COSINE_LOW must be <= DEDUP_COSINE_HIGH")
+	}
+	if c.MaxChannelsPerStory < 1 {
+		return fmt.Errorf("ROUTE_MAX_CHANNELS must be >= 1")
+	}
+	if c.Workers < 1 {
+		c.Workers = 1
+	}
+	if _, err := time.LoadLocation(c.Timezone); err != nil {
+		return fmt.Errorf("NEWSROOM_TZ: %w", err)
+	}
+	if c.XEnabled && c.XBearerToken == "" {
+		return fmt.Errorf("X_ENABLED=true requires X_BEARER_TOKEN")
+	}
+	return nil
+}
+
+// IsAdmin reports whether a Telegram user id may approve actions.
+func (c *Config) IsAdmin(userID int64) bool {
+	for _, id := range c.AdminUserIDs {
+		if id == userID {
+			return true
+		}
+	}
+	return false
+}
+
+func env(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	return def
+}
+
+func envBool(key string, def bool) bool {
+	v := strings.ToLower(env(key, ""))
+	switch v {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	if v, err := strconv.Atoi(env(key, "")); err == nil {
+		return v
+	}
+	return def
+}
+
+func envFloat(key string, def float64) float64 {
+	if v, err := strconv.ParseFloat(env(key, ""), 64); err == nil {
+		return v
+	}
+	return def
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	if v, err := time.ParseDuration(env(key, "")); err == nil {
+		return v
+	}
+	return def
+}
+
+func envList(key, def string) []string {
+	raw := env(key, def)
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func envInt64List(key string) ([]int64, error) {
+	var out []int64
+	for _, p := range envList(key, "") {
+		id, err := strconv.ParseInt(p, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %q is not a number", key, p)
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}

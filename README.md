@@ -1,71 +1,62 @@
-# AI Newsroom
+# eDiag Newsroom
 
-Production-ready платформа автономной AI-редакции для Telegram-каналов.
+Автоматическая редакция трёх Telegram-каналов:
 
-## Статус
+| Канал | Что публикует |
+|---|---|
+| [@ediagNews](https://t.me/ediagNews) (eDNews) | короткие, срочные и смешные новости, главное в мире, включая политику |
+| [@eD_Tech_News](https://t.me/eD_Tech_News) (eDTech) | технологии всех видов |
+| [@ediagAI](https://t.me/ediagAI) (eDiag AI) | новости, факты и гайды про ИИ |
 
-**Все фазы реализованы** (Phase 0–6)
+Система сама читает источники из папки Telegram «News», склеивает одинаковые новости из разных каналов, решает, куда и что публиковать, пишет текст в стиле каждого канала, подбирает медиа и публикует без ручного одобрения. Тема войны запрещена во всех трёх каналах. Реклама из источников отфильтровывается, рекламные посты InsideAds в наших каналах система не трогает.
 
-## Архитектура
+Состояние: код готов к запуску, подключение к серверу, Telegram и X делается отдельным шагом (см. [AGENTS.md](AGENTS.md), раздел «Первый запуск»).
 
-Event-centric pipeline из 14 сервисов:
+## Как это устроено
 
 ```
-telethon-collector → duplicate-detector → event-manager → merge-worker
-→ fact-checker → editor → formatter → publisher → analytics → memory-manager
+Telegram (папка News) ──► collector (Python, Telethon) ──► newsroom (Go) ──► Bot API ──► 3 канала
+X API (по желанию)    ──────────────────────────────────►    │
+                                                        Postgres + pgvector
 ```
 
-Управление: **admin-bot** + **api-gateway**  
-AI: **ai-orchestrator** (OpenRouter) + **newsroom-mcp** (domain tools)
+* `services/telethon-collector`: читает каналы из папки «News» от имени аккаунта, каждые 2 минуты сверяет состав папки, присылает новые посты и медиа, собирает статистику просмотров.
+* `newsroom`: один Go-бинарник. Внутри очередь задач в Postgres и роли: `api`, `worker` (обработка новостей), `publisher`, `bot` (кнопки владельца), `watchdog` (тревоги и обслуживание), `x` (источник X).
+* Подробно: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Модели и цены: [docs/MODELS.md](docs/MODELS.md). Инструкция для агента «Редакция»: [AGENTS.md](AGENTS.md).
 
-## Быстрый старт
+## Путь новости
+
+1. Пост из источника приходит в `POST /internal/v1/signals`.
+2. `signal.process`: без вызова модели отбрасываются реклама, явная война, пустые посты. Затем поиск дубля (эмбеддинги, а без них сравнение текста) и проверка моделью. Пост либо создаёт новый сюжет, либо присоединяется к существующему.
+3. `story.analyze` (через 3 минуты, чтобы собрать все источники): модель классифицирует сюжет, жёсткие правила отсекают рекламу, войну, слухи. Сюжет уходит максимум в 2 канала.
+4. `story.media`: видео переиспользуются, фото проверяются на водяные знаки. Фото с чужим знаком заменяется сгенерированной картинкой, если генерация включена, иначе убирается.
+5. `post.write`: текст для каждого канала отдельно, с проверкой стиля (без «—», «–», «…», без «не X, а Y»), подписью канала и проверкой, что версии для двух каналов не похожи.
+6. `publisher`: окно 10:00-20:00 по Москве, лимиты и интервалы по каналу. Срочные важные новости выходят в любое время, в первую очередь в eDNews.
+
+## Быстрый старт (локально)
+
+Нужны Go 1.26+, Postgres 16+ с pgvector, Python 3.12 для коллектора.
 
 ```bash
-cp deployments/.env.example deployments/.env
-# Заполните OPENROUTER_API_KEY, TELEGRAM_BOT_TOKEN, TELETHON_API_ID/HASH
-
-make compose-up    # Docker: infra + migrate + все сервисы
-make migrate       # Локальные миграции
-make build         # Сборка всех Go-бинарников
+cp deployments/.env.example deployments/.env   # заполнить, DRY_RUN=true
+go run ./cmd/newsroom check                    # что включится с этими настройками
+go run ./cmd/newsroom migrate up
+go run ./cmd/newsroom serve
 ```
 
-## Сервисы
+Docker: `make compose-up` (Postgres, newsroom и collector). Первый вход коллектора в Telegram: `docker compose -f deployments/docker-compose.yml --env-file deployments/.env run --rm collector login`.
 
-| Сервис | Порт | Назначение |
-|--------|------|------------|
-| api-gateway | 8080 | REST API |
-| ai-orchestrator | 8091 | Embeddings + LLM |
-| newsroom-mcp | 8092 | Domain tools для Hermes |
-| admin-bot | — | Telegram UI |
-
-## Pipeline NATS subjects
-
-- `newsroom.ingest.signal.received.v1`
-- `newsroom.editorial.duplicate.resolved.v1`
-- `newsroom.editorial.event.updated.v1`
-- `newsroom.editorial.event.merged.v1`
-- `newsroom.editorial.event.verified.v1`
-- `newsroom.editorial.event.edited.v1`
-- `newsroom.editorial.draft.ready.v1`
-- `newsroom.publication.completed.v1`
-- `newsroom.analytics.snapshot.created.v1`
-
-## Документация
-
-[docs/architecture/](docs/architecture/)
-
-## CI/CD
-
-GitHub Actions: lint → test → migrate → build → docker → **deploy** (только `main`/`master`).
-
-Подробнее: [docs/ci-cd.md](docs/ci-cd.md)
+## Проверки
 
 ```bash
-make test      # unit tests
-make lint      # golangci-lint
-make migrate   # apply migrations locally
+make test        # unit-тесты
+make test-db     # плюс интеграционные с Postgres (TEST_DATABASE_URL)
+make lint        # golangci-lint v2
+make collector-test
 ```
 
-## License
+CI (`.github/workflows/ci.yml`): golangci-lint, тесты с Postgres+pgvector, миграции вверх-вниз-вверх, тесты коллектора, сборка Docker-образов.
 
-Private
+## Старый код
+
+Прежняя схема из 14 микросервисов с NATS, Redis и Hermes удалена, её описание сохранено в `docs/legacy/`. Причины замены перечислены в docs/ARCHITECTURE.md.

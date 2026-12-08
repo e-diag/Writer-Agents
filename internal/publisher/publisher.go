@@ -1,0 +1,283 @@
+// Package publisher sends scheduled posts to the target channels respecting
+// the publishing window, daily limits and minimal intervals. It never touches
+// messages it did not publish itself.
+package publisher
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/timofey/newsroom/internal/alerts"
+	"github.com/timofey/newsroom/internal/editorial"
+	"github.com/timofey/newsroom/internal/pipeline"
+	"github.com/timofey/newsroom/internal/policy"
+	"github.com/timofey/newsroom/internal/queue"
+	"github.com/timofey/newsroom/internal/telegram"
+)
+
+// MaxSendAttempts before a post is marked failed.
+const MaxSendAttempts = 5
+
+// Publisher sends due posts.
+type Publisher struct {
+	Pool     *pgxpool.Pool
+	Bot      *telegram.Bot
+	Profiles []editorial.Profile
+	Alerts   alerts.Raiser
+	Log      *slog.Logger
+	DryRun   bool
+	MediaDir string
+	Interval time.Duration
+	Now      func() time.Time
+}
+
+func (p *Publisher) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// Recover marks posts that were being sent when the process died. They may or
+// may not be in the channel, so they are never resent automatically.
+func (p *Publisher) Recover(ctx context.Context) error {
+	rows, err := p.Pool.Query(ctx, `UPDATE posts SET status='unknown', last_error='process stopped while sending', updated_at=now() WHERE status='sending' RETURNING id, channel_id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var ch string
+		if err := rows.Scan(&id, &ch); err != nil {
+			return err
+		}
+		p.Alerts.Raise(ctx, fmt.Sprintf("post-unknown-%d", id), alerts.Critical,
+			fmt.Sprintf("Пост #%d для %s отправлялся в момент остановки сервиса. Проверь канал вручную: если поста нет, верни его в очередь через POST /api/posts/%d/requeue.", id, ch, id))
+	}
+	return rows.Err()
+}
+
+// Run publishes until ctx is cancelled.
+func (p *Publisher) Run(ctx context.Context) {
+	interval := p.Interval
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		if err := p.Tick(ctx); err != nil && ctx.Err() == nil {
+			p.Log.Error("publisher tick", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Tick publishes at most one post per channel.
+func (p *Publisher) Tick(ctx context.Context) error {
+	if paused, _ := GlobalPaused(ctx, p.Pool); paused {
+		return nil
+	}
+	if _, err := p.Pool.Exec(ctx, `UPDATE posts SET status='expired', updated_at=now() WHERE status='scheduled' AND expires_at < now()`); err != nil {
+		return err
+	}
+	var errs []error
+	for _, prof := range p.Profiles {
+		if prof.Disabled {
+			continue
+		}
+		if err := p.tickChannel(ctx, prof); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", prof.ID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+type duePost struct {
+	ID       int64
+	Text     string
+	Media    []pipeline.MediaItem
+	Urgent   bool
+	Attempts int
+}
+
+func (p *Publisher) tickChannel(ctx context.Context, prof editorial.Profile) error {
+	var paused bool
+	if err := p.Pool.QueryRow(ctx, `SELECT paused FROM channels WHERE id=$1`, prof.ID).Scan(&paused); err != nil {
+		return err
+	}
+	if paused {
+		return nil
+	}
+	now := p.now()
+	clock := editorial.ClockFor(prof)
+	var last *time.Time
+	var today int
+	err := p.Pool.QueryRow(ctx, `
+		SELECT max(published_at), count(*) FILTER (WHERE published_at >= $2)
+		FROM posts WHERE channel_id=$1 AND status IN ('published','dry_run')`, prof.ID, clock.DayStart(now)).Scan(&last, &today)
+	if err != nil {
+		return err
+	}
+	gate := editorial.Gate{Now: now, PublishedToday: today}
+	if last != nil {
+		gate.LastPublished = *last
+	}
+
+	var post duePost
+	var mediaRaw []byte
+	err = p.Pool.QueryRow(ctx, `
+		SELECT id, text, media, urgent, attempts FROM posts
+		WHERE channel_id=$1 AND status='scheduled' AND not_before <= $2 AND expires_at > $2
+		ORDER BY urgent DESC, importance DESC, created_at ASC LIMIT 1`, prof.ID, now).
+		Scan(&post.ID, &post.Text, &mediaRaw, &post.Urgent, &post.Attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if ok, _ := gate.Allows(prof, post.Urgent); !ok {
+		return nil
+	}
+	_ = json.Unmarshal(mediaRaw, &post.Media)
+
+	tag, err := p.Pool.Exec(ctx, `UPDATE posts SET status='sending', attempts=attempts+1, updated_at=now() WHERE id=$1 AND status='scheduled'`, post.ID)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	post.Attempts++
+
+	if p.DryRun {
+		p.Log.Info("dry run: post not sent", "post", post.ID, "channel", prof.ID, "text", post.Text, "media", len(post.Media))
+		_, err := p.Pool.Exec(ctx, `UPDATE posts SET status='dry_run', published_at=$2, updated_at=now() WHERE id=$1`, post.ID, p.now())
+		return err
+	}
+
+	ids, sendErr := p.send(ctx, prof.Chat, post)
+	if sendErr == nil {
+		_, err := p.Pool.Exec(ctx, `UPDATE posts SET status='published', telegram_message_ids=$2, published_at=$3, last_error='', updated_at=now() WHERE id=$1`, post.ID, ids, p.now())
+		if err != nil {
+			// The message is out but we could not record it: never resend.
+			p.Alerts.Raise(ctx, fmt.Sprintf("post-record-%d", post.ID), alerts.Critical, fmt.Sprintf("Пост #%d опубликован в %s, но не записан в базу: %v", post.ID, prof.Chat, err))
+		}
+		p.Log.Info("published", "post", post.ID, "channel", prof.ID, "messages", ids)
+		return err
+	}
+	return p.handleSendError(ctx, prof, post, sendErr)
+}
+
+func (p *Publisher) handleSendError(ctx context.Context, prof editorial.Profile, post duePost, sendErr error) error {
+	p.Log.Warn("send failed", "post", post.ID, "channel", prof.ID, "attempt", post.Attempts, "err", sendErr)
+	if telegram.IsPermissionError(sendErr) {
+		_, _ = p.Pool.Exec(ctx, `UPDATE posts SET status='scheduled', last_error=$2, updated_at=now() WHERE id=$1`, post.ID, sendErr.Error())
+		_, _ = p.Pool.Exec(ctx, `UPDATE channels SET paused=true, paused_reason=$2, updated_at=now() WHERE id=$1`, prof.ID, "bot has no rights: "+sendErr.Error())
+		p.Alerts.Raise(ctx, "bot-rights-"+prof.ID, alerts.Critical,
+			fmt.Sprintf("Бот не может публиковать в %s (%v). Канал поставлен на паузу. Нужно выдать боту права администратора с публикацией и удалением сообщений, затем POST /api/channels/%s/resume.", prof.Chat, sendErr, prof.ID))
+		return nil
+	}
+	if telegram.IsRetryable(sendErr) && post.Attempts < MaxSendAttempts {
+		delay := queue.Backoff(post.Attempts)
+		var api *telegram.APIError
+		if errors.As(sendErr, &api) && api.RetryAfter > 0 {
+			delay = time.Duration(api.RetryAfter+1) * time.Second
+		}
+		_, err := p.Pool.Exec(ctx, `UPDATE posts SET status='scheduled', not_before=now()+$2::interval, last_error=$3, updated_at=now() WHERE id=$1`, post.ID, delay.String(), sendErr.Error())
+		return err
+	}
+	_, err := p.Pool.Exec(ctx, `UPDATE posts SET status='failed', last_error=$2, updated_at=now() WHERE id=$1`, post.ID, sendErr.Error())
+	p.Alerts.Raise(ctx, "publish-failed-"+prof.ID, alerts.Critical, fmt.Sprintf("Не удалось опубликовать пост #%d в %s после %d попыток: %v", post.ID, prof.Chat, post.Attempts, sendErr))
+	return err
+}
+
+// send delivers a post. Media that is missing on disk is skipped, a media
+// upload failure falls back to text only, an HTML parse error falls back to
+// escaped plain text.
+func (p *Publisher) send(ctx context.Context, chat string, post duePost) ([]int64, error) {
+	var media []telegram.Media
+	for _, m := range post.Media {
+		if !pipeline.IsInside(p.MediaDir, m.Path) {
+			continue
+		}
+		if _, err := os.Stat(m.Path); err != nil {
+			continue
+		}
+		media = append(media, telegram.Media{Kind: m.Kind, Path: m.Path})
+	}
+	text := post.Text
+	ids, err := p.sendOnce(ctx, chat, media, text)
+	if err != nil && telegram.IsParseError(err) {
+		text = policy.EscapeHTML(policy.PlainText(text))
+		ids, err = p.sendOnce(ctx, chat, media, text)
+	}
+	if err != nil && len(media) > 0 && !telegram.IsRetryable(err) && !telegram.IsPermissionError(err) {
+		p.Log.Warn("media send failed, sending text only", "post", post.ID, "err", err)
+		ids, err = p.sendOnce(ctx, chat, nil, text)
+	}
+	return ids, err
+}
+
+func (p *Publisher) sendOnce(ctx context.Context, chat string, media []telegram.Media, text string) ([]int64, error) {
+	switch {
+	case len(media) == 0:
+		m, err := p.Bot.SendText(ctx, chat, text, nil)
+		return []int64{m.MessageID}, err
+	case len(media) == 1:
+		m, err := p.Bot.SendMedia(ctx, chat, media[0], text)
+		return []int64{m.MessageID}, err
+	default:
+		msgs, err := p.Bot.SendAlbum(ctx, chat, media, text)
+		ids := make([]int64, 0, len(msgs))
+		for _, m := range msgs {
+			ids = append(ids, m.MessageID)
+		}
+		return ids, err
+	}
+}
+
+// GlobalPaused reads the global pause flag.
+func GlobalPaused(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
+	var raw []byte
+	err := pool.QueryRow(ctx, `SELECT value FROM kv WHERE key='paused'`).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var v bool
+	_ = json.Unmarshal(raw, &v)
+	return v, nil
+}
+
+// SetGlobalPause sets or clears the global pause flag.
+func SetGlobalPause(ctx context.Context, pool *pgxpool.Pool, paused bool) error {
+	_, err := pool.Exec(ctx, `INSERT INTO kv (key, value) VALUES ('paused', $1) ON CONFLICT (key) DO UPDATE SET value=$1, updated_at=now()`, fmt.Sprint(paused))
+	return err
+}
+
+// SyncChannels upserts the configured profiles into the channels table.
+func SyncChannels(ctx context.Context, pool *pgxpool.Pool, profiles []editorial.Profile) error {
+	for _, pr := range profiles {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO channels (id, chat, title, enabled) VALUES ($1,$2,$3,$4)
+			ON CONFLICT (id) DO UPDATE SET chat=$2, title=$3, enabled=$4, updated_at=now()`,
+			pr.ID, pr.Chat, pr.Title, !pr.Disabled); err != nil {
+			return err
+		}
+	}
+	return nil
+}

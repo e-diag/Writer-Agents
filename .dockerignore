@@ -1,0 +1,6 @@
+.git
+bin/
+**/*.session
+**/.env
+services/
+docs/
