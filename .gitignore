@@ -1,0 +1,37 @@
+# Binaries
+/bin/
+/dist/
+*.exe
+
+# Environment
+.env
+*.env.local
+
+# Telethon session (sensitive)
+*.session
+telethon_session/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Go
+/vendor/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Test
+coverage.out
+coverage.html

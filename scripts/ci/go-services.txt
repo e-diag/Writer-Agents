@@ -1,0 +1,14 @@
+duplicate-detector
+event-manager
+merge-worker
+fact-checker
+editor
+formatter
+publisher
+analytics
+memory-manager
+admin-bot
+api-gateway
+ai-orchestrator
+newsroom-mcp
+source-registry
