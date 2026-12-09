@@ -1,291 +1,72 @@
+# Production stack: Postgres (pgvector), newsroom (Go) and the Telegram
+# collector (Python). Secrets come from deployments/.env (never commit it).
+#
+#   cp deployments/.env.example deployments/.env   # fill in secrets
+#   docker compose -f deployments/docker-compose.yml --env-file deployments/.env up -d --build
+#   docker compose -f deployments/docker-compose.yml --env-file deployments/.env run --rm collector login
+name: newsroom
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-newsroom}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-newsroom}
-    ports:
-      - "5432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-newsroom}"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 20
 
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-  nats:
-    image: nats:2.10-alpine
-    command: ["-js", "-m", "8222"]
-    ports:
-      - "4222:4222"
-      - "8222:8222"
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8222/healthz"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-  migrate:
-    image: golang:1.23-alpine
-    working_dir: /app
-    volumes:
-      - ..:/app
+  newsroom:
+    image: ${NEWSROOM_IMAGE:-newsroom:local}
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+    restart: unless-stopped
+    env_file: .env
     environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-    command: ["go", "run", "github.com/pressly/goose/v3/cmd/goose@v3.24.1", "-dir", "migrations", "postgres", "postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable", "up"]
+      DATABASE_URL: postgres://${POSTGRES_USER:-newsroom}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-newsroom}?sslmode=disable
+      MEDIA_DIR: /data/media
+      HTTP_ADDR: ":8080"
     depends_on:
       postgres:
         condition: service_healthy
-
-  telethon-collector:
-    build: ../services/telethon-collector
-    env_file: .env
-    environment:
-      NATS_URL: nats://nats:4222
-    depends_on:
-      nats:
-        condition: service_healthy
     volumes:
-      - telethon_session:/data
-
-  source-registry:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: source-registry
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8081
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      nats:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
-  duplicate-detector:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: duplicate-detector
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8082
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  event-manager:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: event-manager
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8083
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  merge-worker:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: merge-worker
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8084
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  fact-checker:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: fact-checker
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8085
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  editor:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: editor
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8086
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  formatter:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: formatter
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8087
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  publisher:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: publisher
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8088
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  analytics:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: analytics
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8089
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  memory-manager:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: memory-manager
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8090
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  ai-orchestrator:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: ai-orchestrator
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8091
+      - media:/data/media
+    # API only on localhost of the server; use an SSH tunnel to reach it.
     ports:
-      - "8091:8091"
+      - "127.0.0.1:8080:8080"
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "5"}
 
-  newsroom-mcp:
+  collector:
+    image: ${COLLECTOR_IMAGE:-newsroom-collector:local}
     build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: newsroom-mcp
+      context: ../services/telethon-collector
+    restart: unless-stopped
     env_file: .env
     environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      HTTP_PORT: 8092
-    ports:
-      - "8092:8092"
-
-  api-gateway:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: api-gateway
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      HTTP_PORT: 8080
-    ports:
-      - "8080:8080"
+      NEWSROOM_URL: http://newsroom:8080
+      MEDIA_DIR: /data/media
+      TELETHON_SESSION_PATH: /data/session/collector
     depends_on:
-      migrate:
-        condition: service_completed_successfully
-
-  admin-bot:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.service
-      args:
-        SERVICE: admin-bot
-    env_file: .env
-    environment:
-      POSTGRES_DSN: postgres://newsroom:changeme@postgres:5432/newsroom?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      NATS_URL: nats://nats:4222
-      API_GATEWAY_URL: http://api-gateway:8080
-      HTTP_PORT: 8093
-    depends_on:
-      - api-gateway
+      - newsroom
+    volumes:
+      - media:/data/media
+      - session:/data/session
+    stdin_open: true
+    tty: true
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "5"}
 
 volumes:
-  postgres_data:
-  telethon_session:
+  pgdata:
+  media:
+  session:

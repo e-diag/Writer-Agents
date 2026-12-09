@@ -1,23 +1,16 @@
-name: CI/CD
+name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
-    branches: [main, master]
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
-  packages: write
-
-env:
-  GO_VERSION: "1.23"
-  REGISTRY: ghcr.io
-  POSTGRES_DSN: postgres://newsroom:changeme@localhost:5432/newsroom?sslmode=disable
 
 jobs:
   lint:
@@ -25,192 +18,79 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-go@v5
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v8
         with:
-          version: v1.62.2
-          args: ./...
+          version: v2.15
 
   test:
-    name: Unit tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Run tests with race detector
-        run: go test -race -count=1 -coverprofile=coverage.out ./...
-
-      - name: Upload coverage
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: coverage.out
-          retention-days: 7
-
-  migrate:
-    name: DB migrations
+    name: Go tests (with Postgres)
     runs-on: ubuntu-latest
     services:
       postgres:
         image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: newsroom
-          POSTGRES_PASSWORD: changeme
-          POSTGRES_DB: newsroom
-        ports:
-          - 5432:5432
+          POSTGRES_PASSWORD: newsroom
+          POSTGRES_DB: newsroom_test
+        ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U newsroom"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://newsroom:newsroom@localhost:5432/newsroom_test?sslmode=disable
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-go@v5
         with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: Apply migrations
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race -count=1 -coverprofile=coverage.out ./...
+      - run: go build ./cmd/newsroom
+      - name: Migrations up/down/up
         run: |
-          go run github.com/pressly/goose/v3/cmd/goose@v3.24.1 \
-            -dir migrations postgres "${{ env.POSTGRES_DSN }}" up
+          go run ./cmd/newsroom migrate up
+          go run ./cmd/newsroom migrate down
+          go run ./cmd/newsroom migrate up
+        env:
+          DATABASE_URL: postgres://newsroom:newsroom@localhost:5432/newsroom_test?sslmode=disable
 
-      - name: Verify migration status
-        run: |
-          go run github.com/pressly/goose/v3/cmd/goose@v3.24.1 \
-            -dir migrations postgres "${{ env.POSTGRES_DSN }}" status
-
-  build-go:
-    name: Build Go services
+  collector:
+    name: Collector (Python)
     runs-on: ubuntu-latest
-    needs: [lint, test]
+    defaults:
+      run:
+        working-directory: services/telethon-collector
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Build all services
-        run: bash scripts/ci/build-go.sh
-
-      - name: Upload binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: go-binaries
-          path: bin/
-          retention-days: 3
-
-  python-check:
-    name: Python check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile collector/*.py
+      - run: python -m unittest discover -s tests -v
 
-      - name: Install dependencies
-        run: pip install -r services/telethon-collector/requirements.txt
-
-      - name: Syntax check
-        run: python -m py_compile services/telethon-collector/collector/main.py
-
-  docker-build:
-    name: Docker build (PR)
+  docker:
+    name: Docker images build
     runs-on: ubuntu-latest
-    needs: [build-go, migrate, python-check]
-    if: github.event_name == 'pull_request'
+    needs: [lint, test, collector]
     steps:
       - uses: actions/checkout@v4
-
       - uses: docker/setup-buildx-action@v3
-
-      - name: Build all images
-        env:
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          TAG: pr-${{ github.event.pull_request.number }}
-        run: bash scripts/ci/docker-build.sh
-
-  publish:
-    name: Publish images
-    runs-on: ubuntu-latest
-    needs: [build-go, migrate, python-check]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - name: Build newsroom image
+        uses: docker/build-push-action@v6
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build images
-        env:
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          TAG: ${{ github.sha }}
-        run: bash scripts/ci/docker-build.sh
-
-      - name: Push images
-        env:
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          TAG: ${{ github.sha }}
-        run: bash scripts/ci/docker-push.sh
-
-  deploy:
-    name: Deploy to production
-    runs-on: ubuntu-latest
-    needs: [publish]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-    environment: production
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.2.0
+          context: .
+          file: deployments/Dockerfile
+          push: false
+      - name: Build collector image
+        uses: docker/build-push-action@v6
         with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          port: ${{ secrets.DEPLOY_PORT || 22 }}
-          script_stop: true
-          script: |
-            set -eu
-            export DEPLOY_PATH="${{ secrets.DEPLOY_PATH || '/opt/newsroom' }}"
-            export IMAGE_TAG="${{ github.sha }}"
-            export IMAGE_OWNER="$(echo '${{ github.repository }}' | cut -d/ -f1 | tr '[:upper:]' '[:lower:]')"
-            export REGISTRY=ghcr.io
-            cd "${DEPLOY_PATH}"
-            git fetch origin "${{ github.ref_name }}"
-            git checkout "${{ github.ref_name }}"
-            git pull --ff-only origin "${{ github.ref_name }}"
-            bash scripts/ci/deploy-remote.sh
-
-      - name: Health check
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          port: ${{ secrets.DEPLOY_PORT || 22 }}
-          script: |
-            curl -sf http://localhost:8080/healthz
-            echo "API Gateway is healthy"
+          context: services/telethon-collector
+          push: false
+      - name: Validate compose file
+        run: |
+          cp deployments/.env.example deployments/.env
+          docker compose -f deployments/docker-compose.yml --env-file deployments/.env config -q

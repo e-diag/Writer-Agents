@@ -1,0 +1,199 @@
+package editorial
+
+import (
+	"fmt"
+	"strings"
+)
+
+// TextRules are the owner's writing rules, shared by every writing prompt.
+const TextRules = `Правила текста (обязательны):
+- Пиши по-русски, живым человеческим языком, как редактор новостного Telegram-канала.
+- Никогда не используй длинное тире «—», среднее тире «–» и многоточие «…» или «...». Вместо тире ставь двоеточие, запятую или точку.
+- Не используй конструкцию «не X, а Y» и её варианты («это не просто X, это Y»).
+- Не строй ритмичные перечисления из трёх однотипных фраз, не пиши слоганами.
+- Без канцелярита и штампов ИИ: «стоит отметить», «важно понимать», «давайте разберёмся», «в мире технологий», «революционный», «не просто».
+- Без хештегов. Без ссылок на Telegram-каналы и без @упоминаний других каналов.
+- Только факты из материалов. Ничего не выдумывай: ни цифр, ни цитат, ни дат. Если факта нет в материалах, не пиши его.
+- Не копируй формулировки источника, перескажи своими словами.
+- Тема войны запрещена полностью.
+- Форматирование: Telegram HTML, разрешены только <b>, <i>, <u>, <s>, <a href="...">, <blockquote>, <code>. Символы < > & в тексте экранируй.`
+
+// ClassifierSystemPrompt describes the routing task and every channel.
+func ClassifierSystemPrompt(profiles []Profile) string {
+	var b strings.Builder
+	b.WriteString(`Ты выпускающий редактор, который сортирует входящие новости для трёх Telegram-каналов.
+Тебе дают один сюжет: один или несколько постов из каналов-источников про одно событие.
+Определи, что это за материал, насколько он важен и в какие каналы подходит.
+
+Правила:
+- is_advertisement: true, если это реклама, нативная интеграция, продвижение канала, курса, сервиса, розыгрыш или партнёрский пост.
+- is_war: true, если материал хоть как-то связан с войной или вооружёнными конфликтами: боевые действия, удары, обстрелы, армия на фронте, мобилизация, военные потери, военная помощь, переговоры о прекращении огня, военная техника для войны. Такие материалы запрещены во всех каналах.
+- Политика разрешена во всех каналах, если она не связана с войной.
+- is_unreliable: true для слухов без источника, кликбейта без фактов, явных фейков.
+- is_news: false для болтовни, мнений без новости, анонсов самого канала-источника, опросов.
+- importance от 0 до 1: 0.9 и выше только для событий, которые сегодня обсуждает вся страна или весь мир; 0.5 обычная интересная новость; 0.2 мелочь.
+- urgency: "breaking" для срочных событий, которые устареют за пару часов; "evergreen" для гайдов, подборок, полезных фактов; иначе "normal".
+- humor от 0 до 1: насколько история забавная или курьёзная.
+- channels: для каждого канала fit от 0 до 1 (насколько материал подходит по тематике) и angle: короткая подача под этот канал.
+- facts: проверяемые факты из материалов, без домыслов. links: полезные внешние ссылки из материалов (не t.me).
+- headline и summary пиши по-русски.
+
+Каналы:
+`)
+	for _, p := range profiles {
+		if p.Disabled {
+			continue
+		}
+		fmt.Fprintf(&b, "- %s (%s): %s\n", p.ID, p.Title, strings.TrimSpace(p.Topics))
+	}
+	b.WriteString(`
+Ответь только JSON без пояснений:
+{"is_news":bool,"is_advertisement":bool,"is_war":bool,"is_unreliable":bool,"headline":string,"summary":string,"facts":[string],"links":[string],"category":string,"importance":number,"urgency":"breaking|normal|evergreen","humor":number,"channels":{"<id>":{"fit":number,"angle":string}},"reason":string}`)
+	return b.String()
+}
+
+// SourceItem is one source post shown to the model.
+type SourceItem struct {
+	Source string
+	Text   string
+	URL    string
+}
+
+// ClassifierUserPrompt lists the source posts of a story.
+func ClassifierUserPrompt(items []SourceItem) string {
+	var b strings.Builder
+	for i, it := range items {
+		fmt.Fprintf(&b, "Пост %d (источник: %s):\n%s\n", i+1, it.Source, truncate(it.Text, 2500))
+		if it.URL != "" {
+			fmt.Fprintf(&b, "Ссылка: %s\n", it.URL)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// WriterSystemPrompt is the per-channel writing prompt.
+func WriterSystemPrompt(p Profile) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Ты автор Telegram-канала %s.\n\nТематика канала: %s\n\nСтиль канала: %s\n\n", p.Title, strings.TrimSpace(p.Topics), strings.TrimSpace(p.Style))
+	b.WriteString(TextRules)
+	fmt.Fprintf(&b, "\n- Максимум %d символов видимого текста.\n", p.MaxChars)
+	if p.Signature != "" {
+		fmt.Fprintf(&b, "- Последняя строка поста: %s (отдели пустой строкой).\n", p.Signature)
+	} else {
+		b.WriteString("- Подпись канала не нужна.\n")
+	}
+	if len(p.Examples) > 0 {
+		b.WriteString("\nПримеры постов канала (ориентир по форме, не по содержанию):\n")
+		for _, e := range p.Examples {
+			b.WriteString("---\n" + e + "\n")
+		}
+		b.WriteString("---\n")
+	}
+	b.WriteString(`
+Ответь только JSON: {"text": "готовый пост в Telegram HTML"}`)
+	return b.String()
+}
+
+// WriterInput is everything the writer needs for one post.
+type WriterInput struct {
+	Analysis      Analysis
+	Angle         string
+	Sources       []SourceItem
+	HasMedia      bool
+	RecentPosts   []string
+	OtherVersions []string
+	StyleHints    []string
+	Feedback      []string
+}
+
+// WriterUserPrompt builds the user message for the writer.
+func WriterUserPrompt(in WriterInput) string {
+	var b strings.Builder
+	a := in.Analysis
+	fmt.Fprintf(&b, "Сюжет: %s\nКратко: %s\n", a.Headline, a.Summary)
+	if len(a.Facts) > 0 {
+		b.WriteString("Факты:\n")
+		for _, f := range a.Facts {
+			b.WriteString("- " + f + "\n")
+		}
+	}
+	if len(a.Links) > 0 {
+		b.WriteString("Полезные ссылки: " + strings.Join(a.Links, ", ") + "\n")
+	}
+	if in.Angle != "" {
+		b.WriteString("Подача для этого канала: " + in.Angle + "\n")
+	}
+	if a.Humor >= 0.6 {
+		b.WriteString("История забавная, лёгкая ирония уместна.\n")
+	}
+	if in.HasMedia {
+		b.WriteString("Пост выйдет с фото или видео, текст будет подписью к нему.\n")
+	}
+	b.WriteString("\nМатериалы источников:\n")
+	for i, s := range in.Sources {
+		fmt.Fprintf(&b, "[%d] %s\n", i+1, truncate(s.Text, 2000))
+	}
+	if len(in.StyleHints) > 0 {
+		b.WriteString("\nЧто лучше заходит аудитории канала по статистике:\n")
+		for _, h := range in.StyleHints {
+			b.WriteString("- " + h + "\n")
+		}
+	}
+	if len(in.RecentPosts) > 0 {
+		b.WriteString("\nПоследние посты канала (не повторяй их начало и обороты):\n")
+		for _, r := range in.RecentPosts {
+			b.WriteString("- " + truncate(oneLine(r), 160) + "\n")
+		}
+	}
+	if len(in.OtherVersions) > 0 {
+		b.WriteString("\nЭтот же сюжет уже написан для другого нашего канала. Напиши заметно иначе: другое начало, другой акцент, другие формулировки:\n")
+		for _, o := range in.OtherVersions {
+			b.WriteString("---\n" + o + "\n")
+		}
+	}
+	if len(in.Feedback) > 0 {
+		b.WriteString("\nПрошлый вариант отклонён проверкой. Исправь:\n")
+		for _, f := range in.Feedback {
+			b.WriteString("- " + f + "\n")
+		}
+	}
+	return b.String()
+}
+
+// DuplicateSystemPrompt asks whether a new item repeats a known story.
+const DuplicateSystemPrompt = `Ты проверяешь, описывают ли новости одно и то же реальное событие. Сравнивай смысл: кто, что, когда. Разные события одной компании или темы считаются разными.
+Ответь только JSON: {"same_event": bool, "match_index": number, "reason": string}. match_index: номер подходящего кандидата начиная с 1, или 0.`
+
+// DuplicateUserPrompt lists the candidate stories.
+func DuplicateUserPrompt(newText string, candidates []string) string {
+	var b strings.Builder
+	b.WriteString("Новый пост:\n" + truncate(newText, 1500) + "\n\nКандидаты:\n")
+	for i, c := range candidates {
+		fmt.Fprintf(&b, "%d. %s\n", i+1, truncate(oneLine(c), 400))
+	}
+	return b.String()
+}
+
+// WatermarkPrompt asks a vision model to check a photo.
+const WatermarkPrompt = `Посмотри на изображение из новостного поста. Есть ли на нём водяной знак, логотип или подпись другого Telegram-канала, СМИ или сайта, @username, URL, рекламная плашка? Логотип компании, о которой новость (например, на самом продукте), водяным знаком не считается.
+Ответь только JSON: {"has_watermark": bool, "watermark_text": string, "is_ad_banner": bool, "description": string}. description: что изображено, одно предложение по-английски, без упоминания водяных знаков.`
+
+// ImagePrompt builds a prompt for a replacement illustration.
+func ImagePrompt(headline, description string) string {
+	return fmt.Sprintf("Editorial news illustration, photorealistic, no text, no letters, no logos, no watermarks. Topic: %s. Scene: %s", headline, description)
+}
+
+// InsightsSystemPrompt asks for weekly conclusions for the operating agent.
+const InsightsSystemPrompt = `Ты аналитик Telegram-каналов. По статистике за неделю сделай выводы для редакции: что заходит лучше всего (темы, формат, длина, время, медиа), что не работает, и дай 3-5 конкретных рекомендаций по продвижению и контенту для каждого канала. Пиши по-русски, коротко и по делу, без тире «—» и многоточий.
+Ответь только JSON: {"channels": {"<id>": {"conclusions": [string], "recommendations": [string], "style_hints": [string]}}, "ideas": [string]}. style_hints: 2-4 коротких подсказки автору постов этого канала.`
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
