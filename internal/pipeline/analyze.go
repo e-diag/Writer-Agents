@@ -89,15 +89,11 @@ func (p *Pipeline) AnalyzeStory(ctx context.Context, job queue.Job) error {
 		if err != nil || tag.RowsAffected() == 0 || dec.Reject != "" {
 			return err
 		}
-		var pending int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM story_media WHERE story_id=$1 AND check_status='pending'`, in.StoryID).Scan(&pending); err != nil {
+		// The media step also creates an illustration when the story has no usable media.
+		if _, err := queue.Enqueue(ctx, tx, KindStoryMedia, storyPayload{StoryID: in.StoryID}, queue.Options{DedupKey: fmt.Sprintf("media:%d", in.StoryID)}); err != nil {
 			return err
 		}
-		if pending > 0 {
-			_, err := queue.Enqueue(ctx, tx, KindStoryMedia, storyPayload{StoryID: in.StoryID}, queue.Options{DedupKey: fmt.Sprintf("media:%d", in.StoryID)})
-			return err
-		}
-		return enqueueWrites(ctx, tx, in.StoryID, dec.Choices, p.now())
+		return nil
 	})
 }
 

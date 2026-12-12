@@ -90,6 +90,21 @@ func (p *Pipeline) PrepareMedia(ctx context.Context, job queue.Job) error {
 			}
 		}
 	}
+	// No usable photo or video left (none in the source, or all watermarked,
+	// rejected or missing): create our own illustration.
+	usable, err := p.UsableMedia(ctx, in.StoryID)
+	if err != nil {
+		return err
+	}
+	if len(usable) == 0 && generated == 0 {
+		desc := sa.Analysis.Summary
+		if path, ok := p.generateReplacement(ctx, in.StoryID, 0, sa.Analysis.Headline, desc); ok {
+			if _, err := p.Pool.Exec(ctx, "INSERT INTO story_media (story_id, kind, path, sort_order, check_status, check_note) VALUES ($1,'photo',$2,-1,$3,'generated illustration')",
+				in.StoryID, path, MediaGenerated); err != nil {
+				return err
+			}
+		}
+	}
 	return pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
 		return enqueueWrites(ctx, tx, in.StoryID, sa.Choices, p.now())
 	})

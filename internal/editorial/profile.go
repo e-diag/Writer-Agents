@@ -107,7 +107,7 @@ func ParseProfiles(raw []byte, defaultTZ string) ([]Profile, error) {
 			return nil, fmt.Errorf("channel %s timezone: %w", p.ID, err)
 		}
 		if p.Window.Start == "" {
-			p.Window = Window{Start: "10:00", End: "20:00"}
+			p.Window = Window{Start: "08:00", End: "22:00"}
 		}
 		if _, _, err := parseClock(p.Window.Start); err != nil {
 			return nil, fmt.Errorf("channel %s window start: %w", p.ID, err)

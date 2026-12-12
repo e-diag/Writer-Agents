@@ -32,8 +32,8 @@ func TestDefaultProfiles(t *testing.T) {
 	assert.Equal(t, "@eD_Tech_News", byID(ps, "edtech").Chat)
 	assert.Equal(t, "@ediagAI", byID(ps, "edai").Chat)
 	for _, p := range ps {
-		assert.Equal(t, "10:00", p.Window.Start, p.ID)
-		assert.Equal(t, "20:00", p.Window.End, p.ID)
+		assert.Equal(t, "08:00", p.Window.Start, p.ID)
+		assert.Equal(t, "22:00", p.Window.End, p.ID)
 		assert.Equal(t, "Europe/Moscow", p.Timezone)
 		all := p.Topics + p.Style + strings.Join(p.Examples, "\n")
 		assert.NotContains(t, all, "—", "profile %s contains an em dash", p.ID)
@@ -130,12 +130,12 @@ func msk(t *testing.T, h, m int) time.Time {
 func TestClockWindow(t *testing.T) {
 	p := byID(defaults(t), "ednews")
 	c := ClockFor(p)
-	assert.False(t, c.InWindow(msk(t, 9, 59)))
-	assert.True(t, c.InWindow(msk(t, 10, 0)))
-	assert.True(t, c.InWindow(msk(t, 19, 59)))
-	assert.False(t, c.InWindow(msk(t, 20, 0)))
-	assert.True(t, c.NextOpen(msk(t, 23, 0)).Equal(msk(t, 10, 0).AddDate(0, 0, 1)))
-	assert.True(t, c.NextOpen(msk(t, 3, 0)).Equal(msk(t, 10, 0)))
+	assert.False(t, c.InWindow(msk(t, 7, 59)))
+	assert.True(t, c.InWindow(msk(t, 8, 0)))
+	assert.True(t, c.InWindow(msk(t, 21, 59)))
+	assert.False(t, c.InWindow(msk(t, 22, 0)))
+	assert.True(t, c.NextOpen(msk(t, 23, 0)).Equal(msk(t, 8, 0).AddDate(0, 0, 1)))
+	assert.True(t, c.NextOpen(msk(t, 3, 0)).Equal(msk(t, 8, 0)))
 	// The same instant in UTC is judged in Moscow time.
 	assert.True(t, c.InWindow(msk(t, 12, 0).UTC()))
 
@@ -161,7 +161,7 @@ func TestPlanAndGate(t *testing.T) {
 
 	nb, bypass = Plan(news, night, 0.5, false)
 	assert.False(t, bypass)
-	assert.True(t, nb.Equal(msk(t, 10, 0)))
+	assert.True(t, nb.Equal(msk(t, 8, 0)))
 
 	g := Gate{Now: night}
 	ok, why := g.Allows(news, false)

@@ -149,13 +149,7 @@ func (p *Pipeline) Finish(prof editorial.Profile, draft string) string {
 	t := policy.StripSourcePromotion(draft, own)
 	t = policy.FixAmpersands(t)
 	t = policy.Sanitize(t)
-	if prof.Signature != "" {
-		trimmed := strings.TrimSpace(t)
-		if !strings.HasSuffix(policy.PlainText(trimmed), prof.Signature) {
-			t = trimmed + "\n\n" + prof.Signature
-		}
-	}
-	return t
+	return editorial.WithSignatureLink(t, prof)
 }
 
 // lastResort fixes what the model could not: overlong text is trimmed at a
@@ -171,11 +165,8 @@ func (p *Pipeline) lastResort(prof editorial.Profile, text string, vs []policy.V
 			room -= len([]rune(prof.Signature)) + 2
 		}
 		text = policy.TrimToLimit(policy.EscapeHTML(body), room)
-		if prof.Signature != "" {
-			text += "\n\n" + prof.Signature
-		}
 	}
-	return text
+	return editorial.WithSignatureLink(text, prof)
 }
 
 func hasRule(vs []policy.Violation, rule string) bool {

@@ -167,7 +167,7 @@ func (p *Publisher) tickChannel(ctx context.Context, prof editorial.Profile) err
 		return err
 	}
 
-	ids, sendErr := p.send(ctx, prof.Chat, post)
+	ids, sendErr := p.send(ctx, prof, post)
 	if sendErr == nil {
 		_, err := p.Pool.Exec(ctx, `UPDATE posts SET status='published', telegram_message_ids=$2, published_at=$3, last_error='', updated_at=now() WHERE id=$1`, post.ID, ids, p.now())
 		if err != nil {
@@ -206,7 +206,7 @@ func (p *Publisher) handleSendError(ctx context.Context, prof editorial.Profile,
 // send delivers a post. Media that is missing on disk is skipped, a media
 // upload failure falls back to text only, an HTML parse error falls back to
 // escaped plain text.
-func (p *Publisher) send(ctx context.Context, chat string, post duePost) ([]int64, error) {
+func (p *Publisher) send(ctx context.Context, prof editorial.Profile, post duePost) ([]int64, error) {
 	var media []telegram.Media
 	for _, m := range post.Media {
 		if !pipeline.IsInside(p.MediaDir, m.Path) {
@@ -217,10 +217,11 @@ func (p *Publisher) send(ctx context.Context, chat string, post duePost) ([]int6
 		}
 		media = append(media, telegram.Media{Kind: m.Kind, Path: m.Path})
 	}
-	text := post.Text
+	chat := prof.Chat
+	text := editorial.WithSignatureLink(post.Text, prof)
 	ids, err := p.sendOnce(ctx, chat, media, text)
 	if err != nil && telegram.IsParseError(err) {
-		text = policy.EscapeHTML(policy.PlainText(text))
+		text = editorial.WithSignatureLink(policy.EscapeHTML(policy.PlainText(text)), prof)
 		ids, err = p.sendOnce(ctx, chat, media, text)
 	}
 	if err != nil && len(media) > 0 && !telegram.IsRetryable(err) && !telegram.IsPermissionError(err) {

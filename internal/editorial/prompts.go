@@ -16,7 +16,9 @@ const TextRules = `Правила текста (обязательны):
 - Только факты из материалов. Ничего не выдумывай: ни цифр, ни цитат, ни дат. Если факта нет в материалах, не пиши его.
 - Не копируй формулировки источника, перескажи своими словами.
 - Тема войны запрещена полностью.
-- Форматирование: Telegram HTML, разрешены только <b>, <i>, <u>, <s>, <a href="...">, <blockquote>, <code>. Символы < > & в тексте экранируй.`
+- Форматирование: Telegram HTML, разрешены только <b>, <i>, <u>, <s>, <a href="...">, <blockquote>, <code>. Символы < > & в тексте экранируй.
+- Эмодзи умеренно: от 1 до 3 на весь пост, обычно один в начале первой строки. Без рядов эмодзи.
+- Жирным <b></b> выделяй только заголовок или первую строку, если это уместно для канала. Не делай жирным весь текст и не выделяй много фрагментов. Курсив <i></i> допустим изредка, для одного короткого акцента.`
 
 // ClassifierSystemPrompt describes the routing task and every channel.
 func ClassifierSystemPrompt(profiles []Profile) string {
@@ -79,7 +81,7 @@ func WriterSystemPrompt(p Profile) string {
 	b.WriteString(TextRules)
 	fmt.Fprintf(&b, "\n- Максимум %d символов видимого текста.\n", p.MaxChars)
 	if p.Signature != "" {
-		fmt.Fprintf(&b, "- Последняя строка поста: %s (отдели пустой строкой).\n", p.Signature)
+		fmt.Fprintf(&b, "- Последняя строка поста: подпись %s, отдели пустой строкой. Пиши её обычным текстом, ссылку на канал система добавит сама.\n", p.Signature)
 	} else {
 		b.WriteString("- Подпись канала не нужна.\n")
 	}
@@ -181,7 +183,7 @@ const WatermarkPrompt = `Посмотри на изображение из но�
 
 // ImagePrompt builds a prompt for a replacement illustration.
 func ImagePrompt(headline, description string) string {
-	return fmt.Sprintf("Editorial news illustration, photorealistic, no text, no letters, no logos, no watermarks. Topic: %s. Scene: %s", headline, description)
+	return fmt.Sprintf("Editorial news illustration, photorealistic, no text, no letters, no numbers, no charts, no screens, no logos, no watermarks. Topic: %s. Scene: %s", headline, description)
 }
 
 // InsightsSystemPrompt asks for weekly conclusions for the operating agent.
