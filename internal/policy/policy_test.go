@@ -61,6 +61,11 @@ func TestCheckStyle(t *testing.T) {
 	assert.Equal(t, "ne_a", vs[0].Rule)
 	assert.True(t, HasBlocking(vs))
 
+	vs = CheckStyle("Это прогноз, а не утверждённый план.", 500)
+	require.Len(t, vs, 1, "mirror form, ediagAI/794")
+	assert.Equal(t, "ne_a", vs[0].Rule)
+	assert.Empty(t, CheckStyle("Суд перенесли на май, а ответчик подал апелляцию.", 500))
+
 	vs = CheckStyle("<b>Заголовок</b>\nТекст — с тире…", 500)
 	rules := []string{}
 	for _, v := range vs {

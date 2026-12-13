@@ -8,7 +8,7 @@ import (
 
 // Style rules of the owner for every published text:
 //   - no em dash, no en dash, no ellipsis;
-//   - avoid the "не X, а Y" construction;
+//   - avoid the "не X, а Y" construction and its mirror "X, а не Y";
 //   - no links or @mentions that promote source channels.
 
 var (
@@ -18,6 +18,8 @@ var (
 	bareDashRe   = regexp.MustCompile(`[—–]`)
 	ellipsisRe   = regexp.MustCompile(`…|\.{3,}`)
 	neARe        = regexp.MustCompile(`(?i)(^|[\s(«"])не\s+[^,.!?\n]{1,60},\s*а\s+`)
+	// "X, а не Y" is the same contrast turned around ("Это прогноз, а не план").
+	aNeRe        = regexp.MustCompile(`(?i),\s*а\s+не\s+[^\s,.!?]`)
 	tmeLinkRe    = regexp.MustCompile(`(?i)<a\s+href="https?://t\.me/[^"]*">(.*?)</a>`)
 	bareTmeRe    = regexp.MustCompile(`(?i)https?://t\.me/\S+`)
 	mentionRe    = regexp.MustCompile(`(^|\s)@[A-Za-z][A-Za-z0-9_]{3,}`)
@@ -119,7 +121,7 @@ func CheckStyle(html string, plainLimit int) []Violation {
 	if strings.Contains(plain, "…") || strings.Contains(plain, "...") {
 		out = append(out, Violation{"ellipsis", "текст содержит многоточие"})
 	}
-	if n := len(neARe.FindAllString(plain, -1)); n > 0 {
+	if n := len(neARe.FindAllString(plain, -1)) + len(aNeRe.FindAllString(plain, -1)); n > 0 {
 		out = append(out, Violation{"ne_a", fmt.Sprintf("конструкция «не X, а Y» встречается %d раз", n)})
 	}
 	if l := len([]rune(plain)); plainLimit > 0 && l > plainLimit {

@@ -32,6 +32,11 @@ func TestDecideRepeat(t *testing.T) {
 		{"own other channel counts to the limit", "edai", []string{"ednews"}, []EventMatch{match(106, 0.8, true, "", edtech)}, VerdictRepeat},
 		{"different first, same second (106/117)", "edtech", nil, []EventMatch{match(1, 0.8, false, "", ednews), match(106, 0.72, true, "", edtech)}, VerdictRepeat},
 		{"same-channel match wins over cross", "ednews", nil, []EventMatch{match(106, 0.9, true, "", edtech), match(90, 0.7, true, "", ednews)}, VerdictRepeat},
+		{"second update of one event is a repeat (ediagAI/797, /799)", "edai", nil, []EventMatch{
+			match(132, 0.86, true, "к 2030 году ИИ освоит 80% профессий", EventPost{ID: 33, Channel: "edai", Status: "published"}),
+			match(138, 0.77, true, "снижение цен", EventPost{ID: 38, Channel: "edai", Status: "published"}),
+		}, VerdictRepeat},
+		{"first update is still allowed next to a cross-channel post", "ednews", nil, []EventMatch{match(90, 0.7, true, "Суд вынес решение", ednews, edtech)}, VerdictUpdate},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

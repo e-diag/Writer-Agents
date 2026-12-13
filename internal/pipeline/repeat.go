@@ -33,6 +33,13 @@ import (
 // channels in different words) as long as the event stays within
 // MaxChannelsPerStory channels.
 
+// MaxUpdatesPerEvent is how many "Обновление" posts one event may get in one
+// channel within the repeat window. Weekly review 2026-12-13: story 143 went
+// out as a second update of the Khosla forecast (t.me/ediagAI/799) 80 minutes
+// after the first update (t.me/ediagAI/797) with the same new fact, because
+// the new fact was judged only against the original post.
+const MaxUpdatesPerEvent = 1
+
 // Verdicts of a repeat check.
 const (
 	VerdictNew     = "new"
@@ -112,10 +119,12 @@ func DecideRepeat(channel string, ownChannels []string, matches []EventMatch, ma
 		channels[c] = true
 	}
 	var updateFact string
+	inChannel := map[int64]bool{}
 	for i := range same {
 		for _, p := range same[i].Posts {
 			channels[p.Channel] = true
 			if p.Channel == channel {
+				inChannel[p.ID] = true
 				if d.SamePost == nil {
 					pp := p
 					d.SamePost = &pp
@@ -128,6 +137,11 @@ func DecideRepeat(channel string, ownChannels []string, matches []EventMatch, ma
 		}
 	}
 	switch {
+	case d.SamePost != nil && len(inChannel) > MaxUpdatesPerEvent:
+		// The channel already carries the event and an update (or two
+		// versions of it): one more "Обновление" is noise for the reader.
+		d.Verdict = VerdictRepeat
+		d.Reason = fmt.Sprintf("event already has %d posts in this channel (original and update), latest match post #%d (story %d)", len(inChannel), d.SamePost.ID, d.Best.StoryID)
 	case d.SamePost != nil && strings.TrimSpace(updateFact) != "":
 		d.Verdict = VerdictUpdate
 		d.NewFact = strings.TrimSpace(updateFact)
