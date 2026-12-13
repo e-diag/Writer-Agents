@@ -32,20 +32,22 @@ type Alerter struct {
 	bot      *telegram.Bot
 	chatID   int64
 	cooldown time.Duration
-	log      *slog.Logger
+	// keyCooldown overrides cooldown for specific keys.
+	keyCooldown map[string]time.Duration
+	log         *slog.Logger
 }
 
 // New creates an alerter. bot may be nil and chatID 0: alerts are then only
 // stored and logged (visible through GET /api/alerts).
 func New(pool *pgxpool.Pool, bot *telegram.Bot, chatID int64, log *slog.Logger) *Alerter {
-	return &Alerter{pool: pool, bot: bot, chatID: chatID, cooldown: 30 * time.Minute, log: log}
+	return &Alerter{pool: pool, bot: bot, chatID: chatID, cooldown: 30 * time.Minute, keyCooldown: map[string]time.Duration{"no-posts": 90 * time.Minute}, log: log}
 }
 
 // Raise records an alert and sends it unless the same key fired recently.
 func (a *Alerter) Raise(ctx context.Context, key, severity, message string) {
 	a.log.Warn("alert", "key", key, "severity", severity, "message", message)
 	var recent bool
-	err := a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM alerts WHERE key=$1 AND created_at > now()-$2::interval)`, key, a.cooldown.String()).Scan(&recent)
+	err := a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM alerts WHERE key=$1 AND created_at > now()-$2::interval)`, key, a.cooldownFor(key).String()).Scan(&recent)
 	if err != nil {
 		a.log.Error("alert lookup", "err", err)
 	}
@@ -71,4 +73,11 @@ func (a *Alerter) Raise(ctx context.Context, key, severity, message string) {
 		return
 	}
 	_, _ = a.pool.Exec(ctx, `UPDATE alerts SET delivered_at=now() WHERE id=$1`, id)
+}
+
+func (a *Alerter) cooldownFor(key string) time.Duration {
+	if d, ok := a.keyCooldown[key]; ok {
+		return d
+	}
+	return a.cooldown
 }

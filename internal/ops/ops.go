@@ -240,6 +240,7 @@ func (o *Ops) Check(ctx context.Context) {
 	}
 	if !st.Paused {
 		o.checkSilence(ctx, st)
+		o.checkNoPosts(ctx, st, time.Now())
 	}
 	if o.Analytics != nil {
 		loc, _ := time.LoadLocation(o.Cfg.Timezone)
@@ -269,6 +270,81 @@ func (o *Ops) checkSilence(ctx context.Context, st Status) {
 			o.Alerts.Raise(ctx, "silence-"+c.ID, alerts.Warning, fmt.Sprintf("В %s нет публикаций с %s, хотя источники пишут. Проверь очередь и фильтры.", c.Chat, c.LastPublished.Format(time.RFC3339)))
 		}
 	}
+}
+
+// checkNoPosts raises a critical alert when no channel has published for
+// NoPostsAlertAfter while a publishing window is open. The silence is counted
+// from the later of the last post and the window opening, so the morning start
+// does not alert for the night pause.
+func (o *Ops) checkNoPosts(ctx context.Context, st Status, now time.Time) {
+	if o.Cfg.NoPostsAlertAfter <= 0 {
+		return
+	}
+	ref, ok := NoPostsSince(st.Channels, o.Profiles, now)
+	if !ok || now.Sub(ref) <= o.Cfg.NoPostsAlertAfter {
+		return
+	}
+	loc, err := time.LoadLocation(o.Cfg.Timezone)
+	if err != nil {
+		loc = time.UTC
+	}
+	last := "нет данных"
+	if lp := lastPublished(st.Channels); lp != nil {
+		last = lp.In(loc).Format("02.01 15:04")
+	}
+	o.Alerts.Raise(ctx, "no-posts", alerts.Critical, fmt.Sprintf("Ни в одном канале нет публикаций уже %d мин в окне публикаций (последний пост: %s МСК). Проверь фильтры классификатора, очередь и бюджет LLM.", int(now.Sub(ref).Minutes()), last))
+}
+
+// NoPostsSince returns the moment the silence started counting: the latest
+// publication in any active channel, but not earlier than the opening of the
+// current window. ok is false when no active channel's window is open now.
+func NoPostsSince(channels []ChannelStatus, profiles []editorial.Profile, now time.Time) (time.Time, bool) {
+	var windowStart time.Time
+	open := false
+	for _, c := range channels {
+		if c.Paused {
+			continue
+		}
+		var prof editorial.Profile
+		found := false
+		for _, p := range profiles {
+			if p.ID == c.ID && !p.Disabled {
+				prof, found = p, true
+				break
+			}
+		}
+		if !found {
+			continue
+		}
+		clock := editorial.ClockFor(prof)
+		if !clock.InWindow(now) {
+			continue
+		}
+		ws := clock.WindowStart(now)
+		if !open || ws.Before(windowStart) {
+			windowStart = ws
+		}
+		open = true
+	}
+	if !open {
+		return time.Time{}, false
+	}
+	ref := windowStart
+	if lp := lastPublished(channels); lp != nil && lp.After(ref) {
+		ref = *lp
+	}
+	return ref, true
+}
+
+func lastPublished(channels []ChannelStatus) *time.Time {
+	var last *time.Time
+	for _, c := range channels {
+		if c.LastPublished != nil && (last == nil || c.LastPublished.After(*last)) {
+			t := *c.LastPublished
+			last = &t
+		}
+	}
+	return last
 }
 
 func (o *Ops) profile(id string) (editorial.Profile, bool) {

@@ -61,6 +61,9 @@ class Collector:
         self.api = api
         self.active: dict[int, dict[str, str]] = {}
         self.folder_found = False
+        # True after the first folder sync attempt; until then heartbeats are not
+        # sent, so a fresh start does not look like a missing folder.
+        self.folder_checked = False
         self.last_message_at: dt.datetime | None = None
         self.last_error = ""
         self.own_chats: list[str] = []
@@ -221,6 +224,8 @@ class Collector:
 
     # --- loops -----------------------------------------------------------
     async def heartbeat(self, status: str = "ok") -> None:
+        if status == "ok" and not self.folder_checked:
+            return
         if status == "ok" and not self.folder_found:
             status = "folder_missing"
         if status == "ok" and self.last_error:
@@ -249,6 +254,9 @@ class Collector:
             except Exception as exc:  # noqa: BLE001 - loops must survive errors
                 log.exception("%s loop failed", name)
                 self.last_error = f"{name}: {exc}"[:300]
+            if name == "folder" and not self.folder_checked:
+                self.folder_checked = True
+                await self.heartbeat()
             await asyncio.sleep(seconds)
 
 

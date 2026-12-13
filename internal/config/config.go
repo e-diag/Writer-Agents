@@ -66,6 +66,7 @@ type Config struct {
 	// Watchdogs.
 	CollectorStaleAfter time.Duration
 	SilenceAlertAfter   time.Duration
+	NoPostsAlertAfter   time.Duration
 
 	// X (Twitter) source, disabled by default.
 	XEnabled      bool
@@ -125,6 +126,7 @@ func Load() (*Config, error) {
 
 		CollectorStaleAfter: envDuration("COLLECTOR_STALE_AFTER", 10*time.Minute),
 		SilenceAlertAfter:   envDuration("SILENCE_ALERT_AFTER", 24*time.Hour),
+		NoPostsAlertAfter:   envDuration("NO_POSTS_ALERT_AFTER", 90*time.Minute),
 
 		XEnabled:      envBool("X_ENABLED", false),
 		XBearerToken:  env("X_BEARER_TOKEN", ""),

@@ -59,6 +59,20 @@ func (c Clock) NextOpen(t time.Time) time.Time {
 	return start
 }
 
+// WindowStart returns when the window that contains t opened. For an always
+// open window it returns local midnight of t's day.
+func (c Clock) WindowStart(t time.Time) time.Time {
+	lt := t.In(c.loc)
+	if c.alwaysOpen {
+		return c.DayStart(t)
+	}
+	start := time.Date(lt.Year(), lt.Month(), lt.Day(), c.startH, c.startM, 0, 0, c.loc)
+	if start.After(lt) {
+		start = start.AddDate(0, 0, -1)
+	}
+	return start
+}
+
 // DayStart returns local midnight of t's day, used for daily post limits.
 func (c Clock) DayStart(t time.Time) time.Time {
 	lt := t.In(c.loc)
