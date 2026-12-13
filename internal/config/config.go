@@ -55,11 +55,16 @@ type Config struct {
 	UncheckedPhotoKeep bool
 
 	// Pipeline tuning.
-	CollectWindow       time.Duration
-	DedupWindow         time.Duration
-	DedupHigh           float64
-	DedupLow            float64
-	LexicalDedupHigh    float64
+	CollectWindow    time.Duration
+	DedupWindow      time.Duration
+	DedupHigh        float64
+	DedupLow         float64
+	LexicalDedupHigh float64
+	// Meaning-based repeat check of drafts against published and queued posts.
+	RepeatCheck         bool
+	RepeatWindow        time.Duration
+	RepeatHigh          float64
+	RepeatLow           float64
 	MaxChannelsPerStory int
 	Workers             int
 
@@ -121,6 +126,10 @@ func Load() (*Config, error) {
 		DedupHigh:           envFloat("DEDUP_COSINE_HIGH", 0.90),
 		DedupLow:            envFloat("DEDUP_COSINE_LOW", 0.80),
 		LexicalDedupHigh:    envFloat("DEDUP_LEXICAL_HIGH", 0.55),
+		RepeatCheck:         envBool("REPEAT_CHECK_ENABLED", true),
+		RepeatWindow:        envDuration("REPEAT_WINDOW", 48*time.Hour),
+		RepeatHigh:          envFloat("REPEAT_COSINE_HIGH", 0.90),
+		RepeatLow:           envFloat("REPEAT_COSINE_LOW", 0.55),
 		MaxChannelsPerStory: envInt("ROUTE_MAX_CHANNELS", 2),
 		Workers:             envInt("WORKERS", 4),
 
@@ -151,6 +160,9 @@ func Load() (*Config, error) {
 func (c *Config) Validate() error {
 	if c.DatabaseURL == "" {
 		return fmt.Errorf("DATABASE_URL is required")
+	}
+	if c.RepeatLow > c.RepeatHigh {
+		return fmt.Errorf("REPEAT_COSINE_LOW must be <= REPEAT_COSINE_HIGH")
 	}
 	if c.DedupLow > c.DedupHigh {
 		return fmt.Errorf("DEDUP_COSINE_LOW must be <= DEDUP_COSINE_HIGH")

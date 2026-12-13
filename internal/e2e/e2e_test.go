@@ -148,6 +148,7 @@ func setup(t *testing.T) *env {
 	cfg := &config.Config{
 		MediaDir: media, CollectWindow: 3 * time.Minute, DedupWindow: 48 * time.Hour,
 		DedupHigh: 0.9, DedupLow: 0.8, LexicalDedupHigh: 0.55, MaxChannelsPerStory: 2,
+		RepeatCheck: true, RepeatWindow: 48 * time.Hour, RepeatHigh: 0.85, RepeatLow: 0.55,
 		EmbeddingDims: 1536, WatermarkCheck: true, ImageEnabled: true,
 		AdminUserIDs: []int64{7}, AlertChatID: 7,
 	}
