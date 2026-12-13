@@ -24,7 +24,7 @@ channels:
       - "📵 В Великобритании запретят соцсети детям до 16 лет. Закон вступит в силу весной 2027 года.\n\neDNews"
     window: {start: "08:00", end: "22:00"}
     max_posts_per_day: 24
-    min_interval_minutes: 20
+    min_interval_minutes: 30
     min_importance: 0.35
     min_fit: 0.6
     urgent_min_importance: 0.8

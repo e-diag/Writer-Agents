@@ -43,6 +43,23 @@ func TestDefaultProfiles(t *testing.T) {
 	}
 	assert.Contains(t, strings.ToLower(byID(ps, "ednews").Topics), "политик", "politics is allowed in eDNews")
 	assert.Equal(t, "https://t.me/ediagNews/42", byID(ps, "ednews").PostLink(42))
+
+	// Minimal intervals between regular posts: eDNews 30 min, others unchanged.
+	assert.Equal(t, 30*time.Minute, byID(ps, "ednews").MinInterval())
+	assert.Equal(t, 35*time.Minute, byID(ps, "edtech").MinInterval())
+	assert.Equal(t, 40*time.Minute, byID(ps, "edai").MinInterval())
+
+	// eDNews: a regular post 25 min after the previous one waits, after 30 min it may go.
+	news := byID(ps, "ednews")
+	noon := msk(t, 12, 0)
+	ok, why := Gate{Now: noon, LastPublished: noon.Add(-25 * time.Minute)}.Allows(news, false)
+	assert.False(t, ok)
+	assert.Equal(t, "min interval", why)
+	ok, _ = Gate{Now: noon, LastPublished: noon.Add(-30 * time.Minute)}.Allows(news, false)
+	assert.True(t, ok)
+	// Urgent posts skip the regular interval (only the 5 min urgent gap applies).
+	ok, _ = Gate{Now: noon, LastPublished: noon.Add(-10 * time.Minute)}.Allows(news, true)
+	assert.True(t, ok)
 }
 
 func TestParseProfilesValidation(t *testing.T) {
