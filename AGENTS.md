@@ -17,21 +17,21 @@
 | Что | Где |
 |---|---|
 | код | репозиторий `e-diag/Writer-Agents`, ветка `main` |
-| на сервере | `/opt/newsroom` (клон репозитория), секреты в `/opt/newsroom/deployments/.env` |
+| на сервере | `/opt/writer-agents` (клон репозитория), секреты в `/opt/writer-agents/deployments/.env` |
 | профили каналов | `internal/editorial/channels.yaml` (или свой файл через `CHANNELS_FILE`) |
 | API | `http://127.0.0.1:8080` на сервере, снаружи только через SSH-туннель |
 
 Сокращение для команд ниже:
 
 ```bash
-cd /opt/newsroom
+cd /opt/writer-agents
 alias dc='docker compose -f deployments/docker-compose.yml --env-file deployments/.env'
 alias api='curl -s -H "Authorization: Bearer $(grep ^API_TOKEN= deployments/.env | cut -d= -f2)"'
 ```
 
 ## Первый запуск (делается один раз, после подключения сервера)
 
-1. Установить Docker с compose plugin, склонировать репозиторий в `/opt/newsroom`.
+1. Установить Docker с compose plugin, склонировать репозиторий в `/opt/writer-agents`.
 2. `cp deployments/.env.example deployments/.env`, заполнить:
    * `POSTGRES_PASSWORD`, `API_TOKEN`, `INGEST_TOKEN`: `openssl rand -hex 32` (только hex, пароль попадает в URL базы);
    * `TELEGRAM_BOT_TOKEN` от @BotFather;
@@ -47,7 +47,7 @@ alias api='curl -s -H "Authorization: Bearer $(grep ^API_TOKEN= deployments/.env
 ## Деплой и перезапуск
 
 ```bash
-cd /opt/newsroom && git pull --ff-only
+cd /opt/writer-agents && git pull --ff-only
 dc up -d --build              # пересборка и перезапуск
 dc restart newsroom           # просто перезапуск
 dc restart collector
