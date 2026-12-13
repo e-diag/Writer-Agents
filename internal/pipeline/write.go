@@ -66,6 +66,18 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 	}
 	hints := p.styleHints(ctx, in.ChannelID)
 
+	// Repeat check before paying for the text: the same event may already be
+	// published or queued under another story (another source, other words).
+	pre, err := p.CheckRepeat(ctx, p.Pool, in.StoryID, in.ChannelID, sa.Analysis, "pre")
+	if err != nil {
+		return p.budgetAware(ctx, err)
+	}
+	if pre.Verdict == VerdictRepeat {
+		p.Log.Info("dropping draft: event already in channel", "story", in.StoryID, "channel", in.ChannelID, "reason", pre.Reason)
+		return RecordRepeatCheck(ctx, p.Pool, in.StoryID, in.ChannelID, "pre", pre)
+	}
+	others = appendNew(others, pre.Others)
+
 	limit := prof.MaxChars
 	if len(media) > 0 && limit > CaptionLimit {
 		limit = CaptionLimit
@@ -73,6 +85,9 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 	input := editorial.WriterInput{
 		Analysis: sa.Analysis, Angle: in.Angle, Sources: sources, HasMedia: len(media) > 0,
 		RecentPosts: recent, OtherVersions: others, StyleHints: hints,
+	}
+	if pre.Verdict == VerdictUpdate {
+		input.UpdateOf, input.NewFact = pre.SamePost.Text, pre.NewFact
 	}
 	var text string
 	var violations []policy.Violation
@@ -117,6 +132,9 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 	if policy.HasBlocking(violations) {
 		p.Log.Warn("publishing draft with style violations", "story", in.StoryID, "channel", in.ChannelID, "violations", violations)
 	}
+	if pre.Verdict == VerdictUpdate {
+		text = EnsureUpdatePrefix(text)
+	}
 	text = p.lastResort(prof, text, violations, limit)
 	if strings.TrimSpace(policy.PlainText(text)) == "" {
 		return errors.New("writer produced no usable text")
@@ -130,12 +148,57 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 	}
 	expires := start.Add(time.Duration(editorial.TTLFor(prof, sa.Analysis.Urgency)) * time.Hour)
 	mediaJSON, _ := json.Marshal(media)
-	_, err = p.Pool.Exec(ctx, `
-		INSERT INTO posts (story_id, channel_id, text, media, status, importance, urgent, not_before, expires_at)
-		VALUES ($1,$2,$3,$4,'scheduled',$5,$6,$7,$8)
-		ON CONFLICT (story_id, channel_id) DO NOTHING`,
-		in.StoryID, in.ChannelID, text, mediaJSON, sa.Analysis.Importance, bypass, notBefore, expires)
-	return err
+	var updateOf any
+	if pre.Verdict == VerdictUpdate {
+		updateOf = pre.SamePost.ID
+	}
+	err = pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
+		// Final check under a lock: two stories of one event can be written
+		// at the same time and neither would see the other before this point.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, repeatLockKey); err != nil {
+			return err
+		}
+		final, err := p.CheckRepeat(ctx, tx, in.StoryID, in.ChannelID, sa.Analysis, "final")
+		if err != nil {
+			return err
+		}
+		if final.Verdict == VerdictUpdate && pre.Verdict != VerdictUpdate {
+			// The event reached this channel while we were writing a full retelling.
+			final.Verdict = VerdictRepeat
+			final.Reason = "written as new, but meanwhile " + final.Reason
+		}
+		if err := RecordRepeatCheck(ctx, tx, in.StoryID, in.ChannelID, "final", final); err != nil {
+			return err
+		}
+		if final.Verdict == VerdictRepeat {
+			p.Log.Info("dropping draft: event already in channel", "story", in.StoryID, "channel", in.ChannelID, "reason", final.Reason)
+			return nil
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO posts (story_id, channel_id, text, media, status, importance, urgent, not_before, expires_at, update_of)
+			VALUES ($1,$2,$3,$4,'scheduled',$5,$6,$7,$8,$9)
+			ON CONFLICT (story_id, channel_id) DO NOTHING`,
+			in.StoryID, in.ChannelID, text, mediaJSON, sa.Analysis.Importance, bypass, notBefore, expires, updateOf)
+		return err
+	})
+	return p.budgetAware(ctx, err)
+}
+
+// repeatLockKey serializes the final repeat check and scheduling of drafts.
+const repeatLockKey int64 = 0x7265706561 // "repea"
+
+func appendNew(texts []string, posts []EventPost) []string {
+	seen := make(map[string]bool, len(texts))
+	for _, t := range texts {
+		seen[t] = true
+	}
+	for _, po := range posts {
+		if !seen[po.Text] {
+			seen[po.Text] = true
+			texts = append(texts, po.Text)
+		}
+	}
+	return texts
 }
 
 // Finish applies deterministic post-processing to a model draft.

@@ -110,6 +110,10 @@ type WriterInput struct {
 	OtherVersions []string
 	StyleHints    []string
 	Feedback      []string
+	// UpdateOf is the text of an earlier post of this channel about the same
+	// event. When set, the draft is an explicit update that tells NewFact.
+	UpdateOf string
+	NewFact  string
 }
 
 // WriterUserPrompt builds the user message for the writer.
@@ -156,6 +160,9 @@ func WriterUserPrompt(in WriterInput) string {
 		for _, o := range in.OtherVersions {
 			b.WriteString("---\n" + o + "\n")
 		}
+	}
+	if in.UpdateOf != "" {
+		b.WriteString("\nЭто событие уже было в канале. Напиши короткое обновление и не пересказывай всё заново. Начни текст со слов «" + UpdatePrefix + "», затем новый факт: " + in.NewFact + "\nСуть прошлого поста напомни не больше чем одной фразой. Прошлый пост:\n---\n" + truncate(in.UpdateOf, 1200) + "\n---\n")
 	}
 	if len(in.Feedback) > 0 {
 		b.WriteString("\nПрошлый вариант отклонён проверкой. Исправь:\n")

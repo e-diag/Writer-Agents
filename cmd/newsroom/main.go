@@ -5,6 +5,7 @@
 //	newsroom serve [-roles api,worker,publisher,bot,watchdog,x]
 //	newsroom migrate up|status|down
 //	newsroom check   (validates configuration and prints what is enabled)
+//	newsroom dedup-audit [-since 24h] [-min 0.5] [-llm]   (retroactive repeat check, read-only for posts)
 package main
 
 import (
@@ -55,6 +56,8 @@ func main() {
 		err = migrate(os.Args[2:])
 	case "check":
 		err = check()
+	case "dedup-audit":
+		err = dedupAudit(os.Args[2:])
 	case "version":
 		fmt.Println(version)
 	default:
@@ -68,7 +71,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: newsroom serve [-roles ...] | migrate up|status|down | check | version")
+	fmt.Fprintln(os.Stderr, "usage: newsroom serve [-roles ...] | migrate up|status|down | check | dedup-audit [-since 24h] [-min 0.5] [-llm] | version")
 }
 
 func newLogger(level string) *slog.Logger {
@@ -370,4 +373,43 @@ func verifyBotRights(ctx context.Context, bot *telegram.Bot, profiles []editoria
 			log.Info("bot rights ok", "chat", p.Chat, "can_delete", m.CanDelete)
 		}
 	}
+}
+
+// dedupAudit runs the repeat check over recent posts and prints close pairs.
+// It does not change or delete posts; model calls are counted in llm_usage.
+func dedupAudit(args []string) error {
+	fs := flag.NewFlagSet("dedup-audit", flag.ExitOnError)
+	since := fs.Duration("since", 24*time.Hour, "posts created during this period")
+	minSim := fs.Float64("min", 0.5, "print pairs with cosine at or above this")
+	useLLM := fs.Bool("llm", false, "ask the model about gray-zone pairs")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	log := newLogger(cfg.LogLevel)
+	profiles, err := editorial.LoadProfiles(cfg.ChannelsFile, cfg.Timezone)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	pool, err := db.OpenWithRetry(ctx, cfg.DatabaseURL, time.Minute)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	rec := &ops.UsageRecorder{Pool: pool, Log: log}
+	client, err := newLLM(cfg, rec, nil)
+	if err != nil {
+		return err
+	}
+	pl := &pipeline.Pipeline{Pool: pool, LLM: client, Profiles: profiles, Cfg: cfg, Alerts: alerts.New(pool, nil, 0, log), Log: log}
+	pairs, err := pl.AuditRepeats(ctx, *since, *minSim, *useLLM, os.Stdout)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("pairs: %d (thresholds: low %.2f, high %.2f)\n", len(pairs), cfg.RepeatLow, cfg.RepeatHigh)
+	return nil
 }
