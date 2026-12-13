@@ -136,12 +136,20 @@ func (p *Pipeline) AuditRepeats(ctx context.Context, since time.Duration, minSim
 				verdict += " (new fact: " + pr.Pair.NewFact + ")"
 			}
 		}
-		fmt.Fprintf(w, "%.3f  story %d -> %d  [%s] same_channel=%s  %s\n", pr.Sim, pr.Earlier, pr.Later, pr.Pair.Method, strings.Join(pr.SameChannel, ","), verdict)
-		if pr.Pair.Reason != "" {
-			fmt.Fprintf(w, "       reason: %s\n", pr.Pair.Reason)
+		if _, err := fmt.Fprintf(w, "%.3f  story %d -> %d  [%s] same_channel=%s  %s\n", pr.Sim, pr.Earlier, pr.Later, pr.Pair.Method, strings.Join(pr.SameChannel, ","), verdict); err != nil {
+			return nil, err
 		}
-		fmt.Fprintf(w, "       A: %s\n          %s\n", truncateRunes(events[pr.Earlier].summary, 140), p.describePosts(pr.EarlierPosts))
-		fmt.Fprintf(w, "       B: %s\n          %s\n", truncateRunes(events[pr.Later].summary, 140), p.describePosts(pr.LaterPosts))
+		if pr.Pair.Reason != "" {
+			if _, err := fmt.Fprintf(w, "       reason: %s\n", pr.Pair.Reason); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := fmt.Fprintf(w, "       A: %s\n          %s\n", truncateRunes(events[pr.Earlier].summary, 140), p.describePosts(pr.EarlierPosts)); err != nil {
+			return nil, err
+		}
+		if _, err := fmt.Fprintf(w, "       B: %s\n          %s\n", truncateRunes(events[pr.Later].summary, 140), p.describePosts(pr.LaterPosts)); err != nil {
+			return nil, err
+		}
 	}
 	return pairs, nil
 }
