@@ -296,23 +296,32 @@ func TestEndToEnd(t *testing.T) {
 		assert.NotContains(t, p.text, "…", k)
 		assert.Equal(t, "scheduled", p.status)
 	}
-	assert.True(t, strings.HasSuffix(newsPhone.text, "eDNews"))
+	assert.True(t, strings.HasSuffix(newsPhone.text, `<a href="https://t.me/ediagNews">eDNews</a>`))
+	assert.True(t, strings.HasSuffix(techPhone.text, `<a href="https://t.me/eD_Tech_News">eDTech</a>`))
 	assert.NotContains(t, techPhone.text, "eDNews")
 	assert.Contains(t, techPhone.text, "&amp; это без скидок")
 	assert.NotContains(t, duma.text, "@othernews", "promotion of source channels is stripped")
 	assert.Contains(t, techPhone.media, "generated", "watermarked photo replaced by a generated image")
 	assert.NotContains(t, techPhone.media, "1001_5.jpg")
+	assert.Contains(t, duma.media, "generated", "story without usable media gets a generated illustration")
 
-	// Publishing at 12:00 MSK: one post per channel per tick, min interval respected.
+	// Publishing at 12:00 MSK: one post per channel per tick.
+	// A regular eDNews post waits out the 30 minute minimum interval.
+	// The Duma post has no source photo, so it goes out with the generated illustration.
 	pub := e.publisher()
 	require.NoError(t, pub.Tick(ctx))
 	assert.Len(t, e.tg.Calls("sendPhoto"), 2, "both iPhone versions go out with the generated photo")
 	require.NoError(t, pub.Tick(ctx))
-	assert.Empty(t, e.tg.Calls("sendMessage"), "eDNews waits for its min interval")
+	assert.Len(t, e.tg.Calls("sendPhoto"), 2, "eDNews waits for its min interval")
 	e.now = e.now.Add(25 * time.Minute)
 	require.NoError(t, pub.Tick(ctx))
-	require.Len(t, e.tg.Calls("sendMessage"), 1)
-	assert.Equal(t, "@ediagNews", e.tg.Calls("sendMessage")[0].Params["chat_id"])
+	assert.Len(t, e.tg.Calls("sendPhoto"), 2, "25 minutes is still inside the 30 minute eDNews interval")
+	e.now = e.now.Add(5 * time.Minute)
+	require.NoError(t, pub.Tick(ctx))
+	photos := e.tg.Calls("sendPhoto")
+	require.Len(t, photos, 3)
+	assert.Equal(t, "@ediagNews", photos[2].Params["chat_id"])
+	assert.Empty(t, e.tg.Calls("sendMessage"))
 
 	var published int
 	require.NoError(t, e.pool.QueryRow(ctx, `SELECT count(*) FROM posts WHERE status='published' AND cardinality(telegram_message_ids)=1`).Scan(&published))
@@ -327,7 +336,7 @@ func TestEndToEnd(t *testing.T) {
 	assert.True(t, req.Delivered)
 	require.Len(t, req.Links, 1)
 	assert.True(t, strings.HasPrefix(req.Links[0], "https://t.me/ediagNews/"))
-	ask := e.tg.Calls("sendMessage")[1]
+	ask := e.tg.Calls("sendMessage")[0]
 	assert.Equal(t, "7", ask.Params["chat_id"])
 	assert.Contains(t, ask.Params["text"], "ошибка в цене")
 	assert.Contains(t, ask.Params["reply_markup"], "del:yes:")

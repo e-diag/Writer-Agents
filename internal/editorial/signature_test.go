@@ -7,9 +7,9 @@ func TestWithSignatureLink(t *testing.T) {
 	link := "<a href=\"https://t.me/ediagNews\">eDNews</a>"
 	cases := map[string]string{
 		"<b>Заголовок</b>\n\nТекст.\n\neDNews": "<b>Заголовок</b>\n\nТекст.\n\n" + link,
-		"<b>Заголовок</b>\n\nТекст.":          "<b>Заголовок</b>\n\nТекст.\n\n" + link,
-		"Текст.\n\n" + link:                  "Текст.\n\n" + link,
-		"Текст.\n\neDNews\n":                 "Текст.\n\n" + link,
+		"<b>Заголовок</b>\n\nТекст.":           "<b>Заголовок</b>\n\nТекст.\n\n" + link,
+		"Текст.\n\n" + link:                    "Текст.\n\n" + link,
+		"Текст.\n\neDNews\n":                   "Текст.\n\n" + link,
 	}
 	for in, want := range cases {
 		if got := WithSignatureLink(in, p); got != want {
