@@ -35,3 +35,8 @@ Thumbs.db
 # Test
 coverage.out
 coverage.html
+
+# Secrets and runtime data
+*.session-journal
+session/
+media/

@@ -3,6 +3,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY collector/ ./collector/
-ENV TELETHON_SESSION_PATH=/data/telethon.session
-VOLUME /data
-CMD ["python", "-m", "collector.main"]
+RUN useradd --uid 10001 --create-home collector && mkdir -p /data && chown collector /data
+USER collector
+ENV TELETHON_SESSION_PATH=/data/session/collector MEDIA_DIR=/data/media
+ENTRYPOINT ["python", "-m", "collector.main"]
+CMD ["run"]
