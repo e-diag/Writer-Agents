@@ -92,6 +92,25 @@ func TestValidateHTML(t *testing.T) {
 	assert.Equal(t, "a &amp; b", FixAmpersands("a &amp; b"))
 }
 
+func TestBoldFirstLine(t *testing.T) {
+	got := BoldFirstLine("Япония подняла ставку\n\nЭто максимум за 31 год.")
+	assert.Equal(t, "<b>Япония подняла ставку</b>\n\nЭто максимум за 31 год.", got)
+	assert.NoError(t, ValidateHTML(got))
+	assert.NotContains(t, got, "&lt;", "the bold tags stay real HTML")
+	assert.Equal(t, got, BoldFirstLine(got))
+
+	already := "<b>🤖 Уже жирный заголовок</b>\n\nДальше текст."
+	assert.Equal(t, already, BoldFirstLine(already))
+
+	partial := BoldFirstLine("<b>iPhone 18 Pro</b>: камера и цена")
+	assert.Equal(t, "<b>iPhone 18 Pro: камера и цена</b>", partial)
+	assert.NoError(t, ValidateHTML(partial))
+
+	escaped := EscapeHTML("<b>Заголовок</b>")
+	assert.Equal(t, "&lt;b&gt;Заголовок&lt;/b&gt;", escaped)
+	assert.NotContains(t, BoldFirstLine("Заголовок"), "&lt;b&gt;")
+}
+
 func TestStripSourcePromotion(t *testing.T) {
 	in := `Подробнее в <a href="https://t.me/othernews/123">канале</a> @othernews и https://t.me/othernews. Наш @ediagNews.`
 	out := StripSourcePromotion(in, []string{"ediagNews"})

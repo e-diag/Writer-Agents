@@ -52,10 +52,45 @@ func PlainText(s string) string {
 	return html.UnescapeString(tagRe.ReplaceAllString(s, ""))
 }
 
-// EscapeHTML escapes text for parse_mode=HTML.
+// EscapeHTML escapes text for parse_mode=HTML. It is for plain text only:
+// calling it on a string that already contains Telegram tags turns those tags
+// into visible text. BoldFirstLine adds real <b> tags and must run after any
+// escape of the body.
 func EscapeHTML(s string) string {
 	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 	return r.Replace(s)
+}
+
+var boldWrapRe = regexp.MustCompile(`(?i)^\s*<(b|strong)>(.*)</(b|strong)>\s*$`)
+
+// BoldFirstLine wraps the first non-empty line in <b></b> when the model
+// left the title plain. A line that is already one bold span is left as <b>.
+// The tags are real HTML, not escaped entities.
+func BoldFirstLine(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if m := boldWrapRe.FindStringSubmatch(trimmed); m != nil && strings.EqualFold(m[1], m[3]) && !strings.Contains(strings.ToLower(m[2]), "<b") && !strings.Contains(strings.ToLower(m[2]), "<strong") {
+			lines[i] = "<b>" + strings.TrimSpace(m[2]) + "</b>"
+			return strings.Join(lines, "\n")
+		}
+		inner := trimmed
+		for _, tag := range []string{"b", "strong"} {
+			inner = strings.ReplaceAll(inner, "<"+tag+">", "")
+			inner = strings.ReplaceAll(inner, "</"+tag+">", "")
+			inner = strings.ReplaceAll(inner, "<"+strings.ToUpper(tag)+">", "")
+			inner = strings.ReplaceAll(inner, "</"+strings.ToUpper(tag)+">", "")
+		}
+		lines[i] = "<b>" + strings.TrimSpace(inner) + "</b>"
+		return strings.Join(lines, "\n")
+	}
+	return s
 }
 
 // FixAmpersands escapes "&" that are not part of an entity.
