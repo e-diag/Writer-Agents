@@ -1,9 +1,12 @@
 package pipeline
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/timofey/newsroom/internal/editorial"
 )
@@ -23,6 +26,36 @@ func TestNormalizeMedia(t *testing.T) {
 	assert.Equal(t, []MediaItem{{Kind: "animation", Path: "a.mp4"}}, NormalizeMedia(in))
 	many := make([]MediaItem, 13)
 	assert.Len(t, NormalizeMedia(many), 10)
+}
+
+func TestDedupMedia(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.jpg")
+	b := filepath.Join(dir, "b.jpg")
+	c := filepath.Join(dir, "c.jpg")
+	require.NoError(t, os.WriteFile(a, []byte("same-bytes"), 0o644))
+	require.NoError(t, os.WriteFile(b, []byte("same-bytes"), 0o644))
+	require.NoError(t, os.WriteFile(c, []byte("other-bytes"), 0o644))
+
+	in := []MediaItem{
+		{Kind: "photo", Path: a, FileUniqueID: "AQAD1"},
+		{Kind: "photo", Path: c, FileUniqueID: "AQAD1"},
+		{Kind: "photo", Path: b},
+		{Kind: "photo", URL: "https://CDN.Example/img.jpg"},
+		{Kind: "photo", URL: "https://cdn.example/img.jpg/"},
+	}
+	got := DedupMedia(in)
+	require.Len(t, got, 2, "same file id, same bytes and the same URL collapse")
+	assert.Equal(t, a, got[0].Path)
+	assert.Equal(t, "https://CDN.Example/img.jpg", got[1].URL)
+
+	sameBytes := DedupMedia([]MediaItem{{Kind: "photo", Path: a}, {Kind: "photo", Path: b}})
+	require.Len(t, sameBytes, 1)
+	different := DedupMedia([]MediaItem{{Kind: "photo", Path: a}, {Kind: "photo", Path: c}})
+	require.Len(t, different, 2)
+
+	album := NormalizeMedia([]MediaItem{{Kind: "photo", Path: a}, {Kind: "photo", Path: b}, {Kind: "photo", Path: c}})
+	assert.Len(t, album, 2)
 }
 
 func TestPrefilter(t *testing.T) {
@@ -50,6 +83,8 @@ func TestFinish(t *testing.T) {
 	assert.NotContains(t, out, "…")
 	assert.NotContains(t, out, "@source")
 	assert.Contains(t, out, "&amp;")
+	assert.True(t, len(out) > 3 && out[0:3] == "<b>", "first line is bold: %s", out)
+	assert.NotContains(t, out, "&lt;b&gt;")
 	assert.Equal(t, 1, countSuffix(out, "eDNews"))
 	assert.Equal(t, out, p.Finish(news, out), "Finish is idempotent")
 	assert.NotContains(t, p.Finish(tech, "Текст"), "eDNews")
