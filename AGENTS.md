@@ -91,7 +91,7 @@ dc logs newsroom | grep '"level":"ERROR"'
 * нет рекламы из источников и ссылок на чужие каналы;
 * факты совпадают с источником (`api localhost:8080/api/stories/<story_id>` показывает исходные посты);
 * нет «—», «–», «…», «не X, а Y»;
-* версии одной новости в двух каналах написаны по-разному;
+* одно событие выходит только в одном канале. Технологии идут в eDTech, новости про ИИ как главную тему в eDiag AI, общие новости в eDNews;
 * подпись канала (eDNews, eDTech, eDiag AI) стоит в конце поста и является ссылкой на свой канал.
 
 Если пост с ошибкой ещё не вышел: `api -X POST localhost:8080/api/posts/<id>/cancel`.
@@ -120,7 +120,7 @@ api -X POST localhost:8080/api/posts/<id>/deletion-request \
 | `bot-rights-<канал>` | бот потерял права в канале, канал на паузе | владелец возвращает права, затем `api -X POST localhost:8080/api/channels/<id>/resume` |
 | `post-unknown-<id>` | сбой во время отправки | проверить канал: если поста нет, `api -X POST localhost:8080/api/posts/<id>/requeue` |
 | `publish-failed-<канал>` | пост не ушёл после 5 попыток | смотреть `last_error` поста |
-| `llm-budget` | исчерпан дневной лимит на модели | ждать следующих суток или поднять `LLM_DAILY_BUDGET_USD` (только с согласия владельца) |
+| `llm-budget` | исчерпан дневной лимит на модели, не чаще одного сообщения в сутки UTC | ждать следующих суток или поднять `LLM_DAILY_BUDGET_USD` (только с согласия владельца) |
 | `llm-errors`, `llm-provider-*` | модели не отвечают | проверить ключ и баланс у провайдера, порядок резервных моделей |
 | `job-dead-*` | задача упала после всех попыток | `api 'localhost:8080/api/jobs?status=dead'`, после исправления `api -X POST localhost:8080/api/jobs/<id>/retry` |
 | `queue-backlog` | очередь не разбирается | `dc logs newsroom`, `readyz` |

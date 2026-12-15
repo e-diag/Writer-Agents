@@ -18,7 +18,7 @@ const TextRules = `Правила текста (обязательны):
 - Тема войны запрещена полностью.
 - Форматирование: Telegram HTML, разрешены только <b>, <i>, <u>, <s>, <a href="...">, <blockquote>, <code>. Символы < > & в тексте экранируй.
 - Эмодзи умеренно: от 1 до 3 на весь пост, обычно один в начале первой строки. Без рядов эмодзи.
-- Жирным <b></b> выделяй только заголовок или первую строку, если это уместно для канала. Не делай жирным весь текст и не выделяй много фрагментов. Курсив <i></i> допустим изредка, для одного короткого акцента.`
+- Первая строка поста всегда целиком в <b></b>. Жирным больше ничего не выделяй. Курсив <i></i> допустим изредка, для одного короткого акцента.`
 
 // ClassifierSystemPrompt describes the routing task and every channel.
 func ClassifierSystemPrompt(profiles []Profile) string {
@@ -39,7 +39,14 @@ func ClassifierSystemPrompt(profiles []Profile) string {
 - importance от 0 до 1: оценивай для аудитории самого подходящего канала. 0.9 и выше только для событий, которые сегодня обсуждает вся страна или весь мир; 0.5 обычная интересная новость, в том числе заметная новость технологий или ИИ для читателей профильного канала; 0.2 мелочь.
 - urgency: "breaking" для срочных событий, которые устареют за пару часов; "evergreen" для гайдов, подборок, полезных фактов; иначе "normal".
 - humor от 0 до 1: насколько история забавная или курьёзная.
-- channels: для каждого канала fit от 0 до 1 (насколько материал подходит по тематике) и angle: короткая подача под этот канал.
+- topic: главная тема материала, ровно одно из "ai", "tech", "news", "other". Решай по предмету новости. Отдельное слово в тексте тему не задаёт.
+- topic_confidence от 0 до 1: насколько ты уверен, что это главная тема. 0.9, если тема очевидна. Ниже 0.8, если ИИ, технология или гаджет лишь упомянуты вскользь.
+- edai только для topic "ai" с topic_confidence от 0.8: модели, ИИ-компании, ИИ-продукты, исследования, регулирование ИИ, гайды по ИИ. ИИ должен быть предметом новости.
+- Негативные примеры, у них topic не "ai": новый смартфон или наушники, даже если «с ИИ» (tech); обзор гаджета (tech); курс биткоина или другая криптоновость, где один раз упомянули нейросеть (other); деловая новость или сделка, где ИИ назван в одном предложении (news или tech); обычная технология, софт, железо, IT-компания (tech).
+- Технологическая новость (гаджет, IT-компания, софт, железо, интернет-сервис) получает высокий fit у edtech и fit ниже порога у ednews. В ednews такие сюжеты не идут.
+- Новость, где главная тема ИИ, получает высокий fit у edai и низкий fit у ednews и edtech.
+- Общая новость (Россия и мир, блогеры, знаменитости, общество, политика, деньги, происшествия) получает высокий fit у ednews.
+- channels: для каждого канала fit от 0 до 1 и angle: короткая подача. Подходящий канал один: у лучшего fit заметно выше, чем у остальных.
 - facts: проверяемые факты из материалов, без домыслов. links: полезные внешние ссылки из материалов (не t.me).
 - headline и summary пиши по-русски.
 
@@ -53,7 +60,7 @@ func ClassifierSystemPrompt(profiles []Profile) string {
 	}
 	b.WriteString(`
 Ответь только JSON без пояснений:
-{"is_news":bool,"is_advertisement":bool,"is_war":bool,"is_unreliable":bool,"headline":string,"summary":string,"facts":[string],"links":[string],"category":string,"importance":number,"urgency":"breaking|normal|evergreen","humor":number,"channels":{"<id>":{"fit":number,"angle":string}},"reason":string}`)
+{"is_news":bool,"is_advertisement":bool,"is_war":bool,"is_unreliable":bool,"headline":string,"summary":string,"facts":[string],"links":[string],"category":string,"importance":number,"urgency":"breaking|normal|evergreen","humor":number,"topic":"ai|tech|news|other","topic_confidence":number,"channels":{"<id>":{"fit":number,"angle":string}},"reason":string}`)
 	return b.String()
 }
 
@@ -102,14 +109,13 @@ func WriterSystemPrompt(p Profile) string {
 
 // WriterInput is everything the writer needs for one post.
 type WriterInput struct {
-	Analysis      Analysis
-	Angle         string
-	Sources       []SourceItem
-	HasMedia      bool
-	RecentPosts   []string
-	OtherVersions []string
-	StyleHints    []string
-	Feedback      []string
+	Analysis    Analysis
+	Angle       string
+	Sources     []SourceItem
+	HasMedia    bool
+	RecentPosts []string
+	StyleHints  []string
+	Feedback    []string
 	// UpdateOf is the text of an earlier post of this channel about the same
 	// event. When set, the draft is an explicit update that tells NewFact.
 	UpdateOf string
@@ -155,14 +161,8 @@ func WriterUserPrompt(in WriterInput) string {
 			b.WriteString("- " + truncate(oneLine(r), 160) + "\n")
 		}
 	}
-	if len(in.OtherVersions) > 0 {
-		b.WriteString("\nЭтот же сюжет уже написан для другого нашего канала. Напиши заметно иначе: другое начало, другой акцент, другие формулировки:\n")
-		for _, o := range in.OtherVersions {
-			b.WriteString("---\n" + o + "\n")
-		}
-	}
 	if in.UpdateOf != "" {
-		b.WriteString("\nЭто событие уже было в канале. Напиши короткое обновление и не пересказывай всё заново. Начни текст со слов «" + UpdatePrefix + "», затем новый факт: " + in.NewFact + "\nСуть прошлого поста напомни не больше чем одной фразой. Прошлый пост:\n---\n" + truncate(in.UpdateOf, 1200) + "\n---\n")
+		b.WriteString("\nЭто событие уже опубликовано в этом канале, пост выйдет ответом на него. Напиши короткое продолжение и не пересказывай всё заново. Первая строка сразу сообщает новый факт, без вводного слова: " + in.NewFact + "\nСуть прошлого поста напомни не больше чем одной фразой. Прошлый пост:\n---\n" + truncate(in.UpdateOf, 1200) + "\n---\n")
 	}
 	if len(in.Feedback) > 0 {
 		b.WriteString("\nПрошлый вариант отклонён проверкой. Исправь:\n")

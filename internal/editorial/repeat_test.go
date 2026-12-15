@@ -27,12 +27,15 @@ func TestEventSummary(t *testing.T) {
 
 func TestWriterUpdatePrompt(t *testing.T) {
 	p := WriterUserPrompt(WriterInput{UpdateOf: "старый пост", NewFact: "суд вынес решение"})
-	for _, want := range []string{UpdatePrefix, "суд вынес решение", "старый пост"} {
+	for _, want := range []string{"суд вынес решение", "старый пост", "ответом"} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("%q missing in update prompt", want)
 		}
 	}
-	if strings.Contains(WriterUserPrompt(WriterInput{}), UpdatePrefix) {
+	if strings.Contains(p, "Обновление") {
+		t.Fatal("update prompt must not ask for an Обновление prefix")
+	}
+	if strings.Contains(WriterUserPrompt(WriterInput{}), "новый факт") {
 		t.Fatal("regular prompt must not ask for an update")
 	}
 }

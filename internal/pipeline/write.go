@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -18,9 +17,6 @@ import (
 
 // CaptionLimit is Telegram's caption limit for media posts.
 const CaptionLimit = 1024
-
-// MaxSimilarity between two channel versions of one story.
-const MaxSimilarity = 0.45
 
 const writeAttempts = 3
 
@@ -60,10 +56,6 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 	if err != nil {
 		return err
 	}
-	others, err := p.textsQuery(ctx, `SELECT text FROM posts WHERE story_id=$1 AND channel_id<>$2`, in.StoryID, in.ChannelID)
-	if err != nil {
-		return err
-	}
 	hints := p.styleHints(ctx, in.ChannelID)
 
 	// Repeat check before paying for the text: the same event may already be
@@ -73,10 +65,9 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 		return p.budgetAware(ctx, err)
 	}
 	if pre.Verdict == VerdictRepeat {
-		p.Log.Info("dropping draft: event already in channel", "story", in.StoryID, "channel", in.ChannelID, "reason", pre.Reason)
+		p.Log.Info("dropping draft: event already published or queued", "story", in.StoryID, "channel", in.ChannelID, "reason", pre.Reason)
 		return RecordRepeatCheck(ctx, p.Pool, in.StoryID, in.ChannelID, "pre", pre)
 	}
-	others = appendNew(others, pre.Others)
 
 	limit := prof.MaxChars
 	if len(media) > 0 && limit > CaptionLimit {
@@ -84,7 +75,7 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 	}
 	input := editorial.WriterInput{
 		Analysis: sa.Analysis, Angle: in.Angle, Sources: sources, HasMedia: len(media) > 0,
-		RecentPosts: recent, OtherVersions: others, StyleHints: hints,
+		RecentPosts: recent, StyleHints: hints,
 	}
 	if pre.Verdict == VerdictUpdate {
 		input.UpdateOf, input.NewFact = pre.SamePost.Text, pre.NewFact
@@ -111,12 +102,7 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 		}
 		text = p.Finish(prof, out.Text)
 		violations = policy.CheckStyle(text, limit)
-		for _, o := range others {
-			if sim := policy.Similarity(policy.Fingerprint(policy.PlainText(text)), policy.Fingerprint(policy.PlainText(o))); sim > MaxSimilarity {
-				violations = append(violations, policy.Violation{Rule: "similar", Detail: fmt.Sprintf("слишком похоже на версию другого канала (%.0f%% совпадений)", sim*100)})
-			}
-		}
-		if !policy.HasBlocking(violations) && !hasRule(violations, "similar") {
+		if !policy.HasBlocking(violations) {
 			break
 		}
 		input.Feedback = nil
@@ -124,16 +110,8 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 			input.Feedback = append(input.Feedback, v.Detail)
 		}
 	}
-	if hasRule(violations, "similar") {
-		// The other channel already has this story in nearly the same words.
-		p.Log.Info("skipping channel: version too similar to another channel", "story", in.StoryID, "channel", in.ChannelID)
-		return nil
-	}
 	if policy.HasBlocking(violations) {
 		p.Log.Warn("publishing draft with style violations", "story", in.StoryID, "channel", in.ChannelID, "violations", violations)
-	}
-	if pre.Verdict == VerdictUpdate {
-		text = EnsureUpdatePrefix(text)
 	}
 	text = p.lastResort(prof, text, violations, limit)
 	if strings.TrimSpace(policy.PlainText(text)) == "" {
@@ -147,11 +125,11 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 		start = now
 	}
 	expires := start.Add(time.Duration(editorial.TTLFor(prof, sa.Analysis.Urgency)) * time.Hour)
+	if media == nil {
+		media = []MediaItem{}
+	}
 	mediaJSON, _ := json.Marshal(media)
 	var updateOf any
-	if pre.Verdict == VerdictUpdate {
-		updateOf = pre.SamePost.ID
-	}
 	err = pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
 		// Final check under a lock: two stories of one event can be written
 		// at the same time and neither would see the other before this point.
@@ -171,8 +149,11 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 			return err
 		}
 		if final.Verdict == VerdictRepeat {
-			p.Log.Info("dropping draft: event already in channel", "story", in.StoryID, "channel", in.ChannelID, "reason", final.Reason)
+			p.Log.Info("dropping draft: event already published or queued", "story", in.StoryID, "channel", in.ChannelID, "reason", final.Reason)
 			return nil
+		}
+		if final.Verdict == VerdictUpdate && final.SamePost != nil {
+			updateOf = final.SamePost.ID
 		}
 		_, err = tx.Exec(ctx, `
 			INSERT INTO posts (story_id, channel_id, text, media, status, importance, urgent, not_before, expires_at, update_of)
@@ -187,20 +168,6 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 // repeatLockKey serializes the final repeat check and scheduling of drafts.
 const repeatLockKey int64 = 0x7265706561 // "repea"
 
-func appendNew(texts []string, posts []EventPost) []string {
-	seen := make(map[string]bool, len(texts))
-	for _, t := range texts {
-		seen[t] = true
-	}
-	for _, po := range posts {
-		if !seen[po.Text] {
-			seen[po.Text] = true
-			texts = append(texts, po.Text)
-		}
-	}
-	return texts
-}
-
 // Finish applies deterministic post-processing to a model draft.
 func (p *Pipeline) Finish(prof editorial.Profile, draft string) string {
 	own := make([]string, 0, len(p.Profiles))
@@ -212,6 +179,7 @@ func (p *Pipeline) Finish(prof editorial.Profile, draft string) string {
 	t := policy.StripSourcePromotion(draft, own)
 	t = policy.FixAmpersands(t)
 	t = policy.Sanitize(t)
+	t = policy.BoldFirstLine(t)
 	return editorial.WithSignatureLink(t, prof)
 }
 
@@ -229,6 +197,7 @@ func (p *Pipeline) lastResort(prof editorial.Profile, text string, vs []policy.V
 		}
 		text = policy.TrimToLimit(policy.EscapeHTML(body), room)
 	}
+	text = policy.BoldFirstLine(text)
 	return editorial.WithSignatureLink(text, prof)
 }
 

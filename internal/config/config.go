@@ -130,7 +130,7 @@ func Load() (*Config, error) {
 		RepeatWindow:        envDuration("REPEAT_WINDOW", 48*time.Hour),
 		RepeatHigh:          envFloat("REPEAT_COSINE_HIGH", 0.90),
 		RepeatLow:           envFloat("REPEAT_COSINE_LOW", 0.55),
-		MaxChannelsPerStory: envInt("ROUTE_MAX_CHANNELS", 2),
+		MaxChannelsPerStory: envInt("ROUTE_MAX_CHANNELS", 1),
 		Workers:             envInt("WORKERS", 4),
 
 		CollectorStaleAfter: envDuration("COLLECTOR_STALE_AFTER", 10*time.Minute),
@@ -169,6 +169,11 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxChannelsPerStory < 1 {
 		return fmt.Errorf("ROUTE_MAX_CHANNELS must be >= 1")
+	}
+	// One event is published in exactly one channel. An old env value of 2
+	// must not bring the two-channel wording back.
+	if c.MaxChannelsPerStory > 1 {
+		c.MaxChannelsPerStory = 1
 	}
 	if c.Workers < 1 {
 		c.Workers = 1

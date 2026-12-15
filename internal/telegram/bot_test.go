@@ -25,6 +25,11 @@ func TestSendAndErrors(t *testing.T) {
 	call := srv.Calls("sendMessage")[0]
 	assert.Equal(t, "@ediagNews", call.Params["chat_id"])
 	assert.Equal(t, "HTML", call.Params["parse_mode"])
+	_, err = bot.SendText(ctx, "@ediagNews", "<b>upd</b>", nil, telegram.SendOpts{ReplyTo: 42})
+	require.NoError(t, err)
+	reply := srv.Calls("sendMessage")[1].Params["reply_parameters"]
+	assert.Contains(t, reply, `"message_id":42`)
+	assert.Contains(t, reply, `"allow_sending_without_reply":true`)
 
 	dir := t.TempDir()
 	a, b := filepath.Join(dir, "a.jpg"), filepath.Join(dir, "b.mp4")

@@ -100,8 +100,7 @@ func isWordRune(r rune) bool {
 }
 
 // Similarity is the Jaccard index of word shingles (bigrams) of two
-// fingerprints. It is a cheap fallback when embeddings are unavailable and
-// is also used to make sure two channels do not get the same wording.
+// fingerprints. It is a cheap fallback when embeddings are unavailable.
 func Similarity(a, b string) float64 {
 	sa, sb := shingles(a), shingles(b)
 	if len(sa) == 0 || len(sb) == 0 {

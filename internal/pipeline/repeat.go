@@ -26,14 +26,13 @@ import (
 //   - RepeatLow <= cosine < RepeatHigh: a cheap model decides (cached per pair);
 //   - below RepeatLow: different events.
 //
-// For a same-event match the channel decides the outcome: a live post of the
-// event in this channel means the draft is a repeat (dropped) unless the model
-// found a genuinely new fact, then it goes out as an explicit update. A post
-// of the event only in other channels is allowed (one event may run in two
-// channels in different words) as long as the event stays within
-// MaxChannelsPerStory channels.
+// For a same-event match the outcome is: a live post of the event in ANY
+// channel drops the draft. The one exception is an update of the channel that
+// already published the event, when the model found a genuinely new fact and
+// the channel is still under MaxUpdatesPerEvent. Updates are posted as a
+// reply to that earlier message, without an "Обновление" prefix.
 
-// MaxUpdatesPerEvent is how many "Обновление" posts one event may get in one
+// MaxUpdatesPerEvent is how many continuation posts one event may get in one
 // channel within the repeat window. Weekly review 2026-12-13: story 143 went
 // out as a second update of the Khosla forecast (t.me/ediagAI/799) 80 minutes
 // after the first update (t.me/ediagAI/797) with the same new fact, because
@@ -42,10 +41,9 @@ const MaxUpdatesPerEvent = 1
 
 // Verdicts of a repeat check.
 const (
-	VerdictNew     = "new"
-	VerdictRepeat  = "repeat"
-	VerdictUpdate  = "update"
-	VerdictCrossOK = "cross_ok"
+	VerdictNew    = "new"
+	VerdictRepeat = "repeat"
+	VerdictUpdate = "update"
 )
 
 // livePostStatuses are posts that went out or will go out. Deleted posts
@@ -95,8 +93,9 @@ type RepeatDecision struct {
 }
 
 // DecideRepeat applies the channel rules to the same-event matches. It is
-// pure so the rules are easy to test.
-func DecideRepeat(channel string, ownChannels []string, matches []EventMatch, maxChannels int) RepeatDecision {
+// pure so the rules are easy to test. ownChannels are other channels where
+// this same story already has a live post.
+func DecideRepeat(channel string, ownChannels []string, matches []EventMatch) RepeatDecision {
 	var same []EventMatch
 	for _, m := range matches {
 		if m.Pair.Same {
@@ -104,6 +103,9 @@ func DecideRepeat(channel string, ownChannels []string, matches []EventMatch, ma
 		}
 	}
 	if len(same) == 0 {
+		if len(ownChannels) > 0 {
+			return RepeatDecision{Verdict: VerdictRepeat, Reason: "story already live in " + strings.Join(ownChannels, ", ")}
+		}
 		d := RepeatDecision{Verdict: VerdictNew}
 		if len(matches) > 0 {
 			best := matches[0]
@@ -114,15 +116,10 @@ func DecideRepeat(channel string, ownChannels []string, matches []EventMatch, ma
 	}
 	sort.SliceStable(same, func(i, j int) bool { return same[i].Sim > same[j].Sim })
 	d := RepeatDecision{Best: &same[0]}
-	channels := map[string]bool{channel: true}
-	for _, c := range ownChannels {
-		channels[c] = true
-	}
 	var updateFact string
 	inChannel := map[int64]bool{}
 	for i := range same {
 		for _, p := range same[i].Posts {
-			channels[p.Channel] = true
 			if p.Channel == channel {
 				inChannel[p.ID] = true
 				if d.SamePost == nil {
@@ -138,8 +135,8 @@ func DecideRepeat(channel string, ownChannels []string, matches []EventMatch, ma
 	}
 	switch {
 	case d.SamePost != nil && len(inChannel) > MaxUpdatesPerEvent:
-		// The channel already carries the event and an update (or two
-		// versions of it): one more "Обновление" is noise for the reader.
+		// The channel already carries the event and one update: another
+		// continuation is noise for the reader.
 		d.Verdict = VerdictRepeat
 		d.Reason = fmt.Sprintf("event already has %d posts in this channel (original and update), latest match post #%d (story %d)", len(inChannel), d.SamePost.ID, d.Best.StoryID)
 	case d.SamePost != nil && strings.TrimSpace(updateFact) != "":
@@ -149,12 +146,15 @@ func DecideRepeat(channel string, ownChannels []string, matches []EventMatch, ma
 	case d.SamePost != nil:
 		d.Verdict = VerdictRepeat
 		d.Reason = fmt.Sprintf("repeat of post #%d (%s, story %d), cosine %.2f via %s", d.SamePost.ID, d.SamePost.Status, d.Best.StoryID, d.Best.Sim, d.Best.Pair.Method)
-	case maxChannels > 0 && len(channels) > maxChannels:
-		d.Verdict = VerdictRepeat
-		d.Reason = fmt.Sprintf("event of story %d already runs in %d channels", d.Best.StoryID, len(channels)-1)
 	default:
-		d.Verdict = VerdictCrossOK
-		d.Reason = fmt.Sprintf("same event as story %d, which is only in other channels", d.Best.StoryID)
+		// The event is already published or queued in another channel.
+		// Updates stay in the channel that already has the event.
+		where := "another channel"
+		if len(d.Others) > 0 {
+			where = d.Others[0].Channel
+		}
+		d.Verdict = VerdictRepeat
+		d.Reason = fmt.Sprintf("event of story %d already live in %s", d.Best.StoryID, where)
 	}
 	return d
 }
@@ -188,7 +188,7 @@ func (p *Pipeline) CheckRepeat(ctx context.Context, q Querier, storyID int64, ch
 	if err != nil {
 		return RepeatDecision{}, err
 	}
-	d := DecideRepeat(channel, own, matches, p.Cfg.MaxChannelsPerStory)
+	d := DecideRepeat(channel, own, matches)
 	if d.Verdict != VerdictNew && d.Best != nil {
 		if _, err := q.Exec(ctx, `UPDATE stories SET duplicate_of=$2 WHERE id=$1 AND duplicate_of IS NULL AND id<>$2`, storyID, d.Best.StoryID); err != nil {
 			return d, err
@@ -477,15 +477,4 @@ func (p *Pipeline) ownLiveChannels(ctx context.Context, q Querier, storyID int64
 		out = append(out, c)
 	}
 	return out, rows.Err()
-}
-
-// EnsureUpdatePrefix makes an update post start with "Обновление:".
-func EnsureUpdatePrefix(text string) string {
-	plain := strings.TrimSpace(policy.PlainText(text))
-	if strings.HasPrefix(strings.ToLower(plain), strings.ToLower(editorial.UpdatePrefix)) {
-		return text
-	}
-	// Keep a leading emoji in front, as the channels usually start with one.
-	trimmed := strings.TrimSpace(text)
-	return editorial.UpdatePrefix + " " + trimmed
 }

@@ -112,6 +112,7 @@ type duePost struct {
 	Media    []pipeline.MediaItem
 	Urgent   bool
 	Attempts int
+	UpdateOf *int64
 }
 
 func (p *Publisher) tickChannel(ctx context.Context, prof editorial.Profile) error {
@@ -140,10 +141,10 @@ func (p *Publisher) tickChannel(ctx context.Context, prof editorial.Profile) err
 	var post duePost
 	var mediaRaw []byte
 	err = p.Pool.QueryRow(ctx, `
-		SELECT id, text, media, urgent, attempts FROM posts
+		SELECT id, text, media, urgent, attempts, update_of FROM posts
 		WHERE channel_id=$1 AND status='scheduled' AND not_before <= $2 AND expires_at > $2
 		ORDER BY urgent DESC, importance DESC, created_at ASC LIMIT 1`, prof.ID, now).
-		Scan(&post.ID, &post.Text, &mediaRaw, &post.Urgent, &post.Attempts)
+		Scan(&post.ID, &post.Text, &mediaRaw, &post.Urgent, &post.Attempts, &post.UpdateOf)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -167,7 +168,7 @@ func (p *Publisher) tickChannel(ctx context.Context, prof editorial.Profile) err
 		return err
 	}
 
-	ids, sendErr := p.send(ctx, prof, post)
+	ids, sendErr := p.send(ctx, prof, post, p.replyTo(ctx, post))
 	if sendErr == nil {
 		_, err := p.Pool.Exec(ctx, `UPDATE posts SET status='published', telegram_message_ids=$2, published_at=$3, last_error='', updated_at=now() WHERE id=$1`, post.ID, ids, p.now())
 		if err != nil {
@@ -203,11 +204,30 @@ func (p *Publisher) handleSendError(ctx context.Context, prof editorial.Profile,
 	return err
 }
 
-// send delivers a post. Media that is missing on disk is skipped, a media
-// upload failure falls back to text only, an HTML parse error falls back to
-// escaped plain text.
-func (p *Publisher) send(ctx context.Context, prof editorial.Profile, post duePost) ([]int64, error) {
-	var media []telegram.Media
+// replyTo is the first Telegram message of the post this one continues.
+// A deleted original, or one that was never delivered, is posted as a normal
+// message. A missing message at send time is covered by
+// allow_sending_without_reply.
+func (p *Publisher) replyTo(ctx context.Context, post duePost) int64 {
+	if post.UpdateOf == nil || *post.UpdateOf == 0 {
+		return 0
+	}
+	var status string
+	var ids []int64
+	err := p.Pool.QueryRow(ctx, `SELECT status, telegram_message_ids FROM posts WHERE id=$1`, *post.UpdateOf).Scan(&status, &ids)
+	// Deleted posts and posts that never reached Telegram have no message to
+	// reply to. The send then goes out as a normal post.
+	if err != nil || status != "published" || len(ids) == 0 {
+		return 0
+	}
+	return ids[0]
+}
+
+// send delivers a post. Media that is missing on disk is skipped, duplicate
+// photos are dropped, a media upload failure falls back to text only, an HTML
+// parse error falls back to escaped plain text.
+func (p *Publisher) send(ctx context.Context, prof editorial.Profile, post duePost, replyTo int64) ([]int64, error) {
+	var usable []pipeline.MediaItem
 	for _, m := range post.Media {
 		if !pipeline.IsInside(p.MediaDir, m.Path) {
 			continue
@@ -215,32 +235,37 @@ func (p *Publisher) send(ctx context.Context, prof editorial.Profile, post duePo
 		if _, err := os.Stat(m.Path); err != nil {
 			continue
 		}
+		usable = append(usable, m)
+	}
+	var media []telegram.Media
+	for _, m := range pipeline.DedupMedia(usable) {
 		media = append(media, telegram.Media{Kind: m.Kind, Path: m.Path})
 	}
 	chat := prof.Chat
 	text := editorial.WithSignatureLink(post.Text, prof)
-	ids, err := p.sendOnce(ctx, chat, media, text)
+	ids, err := p.sendOnce(ctx, chat, media, text, replyTo)
 	if err != nil && telegram.IsParseError(err) {
-		text = editorial.WithSignatureLink(policy.EscapeHTML(policy.PlainText(text)), prof)
-		ids, err = p.sendOnce(ctx, chat, media, text)
+		text = editorial.WithSignatureLink(policy.BoldFirstLine(policy.EscapeHTML(policy.PlainText(text))), prof)
+		ids, err = p.sendOnce(ctx, chat, media, text, replyTo)
 	}
 	if err != nil && len(media) > 0 && !telegram.IsRetryable(err) && !telegram.IsPermissionError(err) {
 		p.Log.Warn("media send failed, sending text only", "post", post.ID, "err", err)
-		ids, err = p.sendOnce(ctx, chat, nil, text)
+		ids, err = p.sendOnce(ctx, chat, nil, text, replyTo)
 	}
 	return ids, err
 }
 
-func (p *Publisher) sendOnce(ctx context.Context, chat string, media []telegram.Media, text string) ([]int64, error) {
+func (p *Publisher) sendOnce(ctx context.Context, chat string, media []telegram.Media, text string, replyTo int64) ([]int64, error) {
+	opts := telegram.SendOpts{ReplyTo: replyTo}
 	switch {
 	case len(media) == 0:
-		m, err := p.Bot.SendText(ctx, chat, text, nil)
+		m, err := p.Bot.SendText(ctx, chat, text, nil, opts)
 		return []int64{m.MessageID}, err
 	case len(media) == 1:
-		m, err := p.Bot.SendMedia(ctx, chat, media[0], text)
+		m, err := p.Bot.SendMedia(ctx, chat, media[0], text, opts)
 		return []int64{m.MessageID}, err
 	default:
-		msgs, err := p.Bot.SendAlbum(ctx, chat, media, text)
+		msgs, err := p.Bot.SendAlbum(ctx, chat, media, text, opts)
 		ids := make([]int64, 0, len(msgs))
 		for _, m := range msgs {
 			ids = append(ids, m.MessageID)

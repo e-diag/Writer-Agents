@@ -133,8 +133,32 @@ type Keyboard struct {
 	InlineKeyboard [][]InlineButton `json:"inline_keyboard"`
 }
 
+// SendOpts carries optional arguments for a send. ReplyTo is the message id
+// of an earlier post in the same chat. allow_sending_without_reply is always
+// set, so a missing original becomes an ordinary post.
+type SendOpts struct {
+	ReplyTo int64
+}
+
+func replyParameters(messageID int64) map[string]any {
+	if messageID == 0 {
+		return nil
+	}
+	return map[string]any{
+		"message_id":                  messageID,
+		"allow_sending_without_reply": true,
+	}
+}
+
+func firstOpts(opts []SendOpts) SendOpts {
+	if len(opts) == 0 {
+		return SendOpts{}
+	}
+	return opts[0]
+}
+
 // SendText sends an HTML message.
-func (b *Bot) SendText(ctx context.Context, chat, html string, kb *Keyboard) (Message, error) {
+func (b *Bot) SendText(ctx context.Context, chat, html string, kb *Keyboard, opts ...SendOpts) (Message, error) {
 	params := map[string]any{
 		"chat_id":              chat,
 		"text":                 html,
@@ -146,6 +170,9 @@ func (b *Bot) SendText(ctx context.Context, chat, html string, kb *Keyboard) (Me
 	}
 	if kb != nil {
 		params["reply_markup"] = kb
+	}
+	if rp := replyParameters(firstOpts(opts).ReplyTo); rp != nil {
+		params["reply_parameters"] = rp
 	}
 	var m Message
 	err := b.call(ctx, "sendMessage", params, &m)
@@ -166,7 +193,7 @@ type Media struct {
 }
 
 // SendMedia sends one media file with an HTML caption.
-func (b *Bot) SendMedia(ctx context.Context, chat string, m Media, caption string) (Message, error) {
+func (b *Bot) SendMedia(ctx context.Context, chat string, m Media, caption string, opts ...SendOpts) (Message, error) {
 	method, field := mediaMethod(m.Kind)
 	if method == "" {
 		return Message{}, fmt.Errorf("unsupported media kind %q", m.Kind)
@@ -175,13 +202,17 @@ func (b *Bot) SendMedia(ctx context.Context, chat string, m Media, caption strin
 	if m.Kind == "video" {
 		fields["supports_streaming"] = "true"
 	}
+	if rp := replyParameters(firstOpts(opts).ReplyTo); rp != nil {
+		raw, _ := json.Marshal(rp)
+		fields["reply_parameters"] = string(raw)
+	}
 	var msg Message
 	err := b.upload(ctx, method, fields, map[string]string{field: m.Path}, &msg)
 	return msg, err
 }
 
 // SendAlbum sends 2..10 media files; the caption goes to the first item.
-func (b *Bot) SendAlbum(ctx context.Context, chat string, items []Media, caption string) ([]Message, error) {
+func (b *Bot) SendAlbum(ctx context.Context, chat string, items []Media, caption string, opts ...SendOpts) ([]Message, error) {
 	if len(items) < 2 || len(items) > 10 {
 		return nil, fmt.Errorf("album needs 2..10 items, got %d", len(items))
 	}
@@ -201,8 +232,13 @@ func (b *Bot) SendAlbum(ctx context.Context, chat string, items []Media, caption
 		group = append(group, entry)
 	}
 	raw, _ := json.Marshal(group)
+	fields := map[string]string{"chat_id": chat, "media": string(raw)}
+	if rp := replyParameters(firstOpts(opts).ReplyTo); rp != nil {
+		replyRaw, _ := json.Marshal(rp)
+		fields["reply_parameters"] = string(replyRaw)
+	}
 	var msgs []Message
-	err := b.upload(ctx, "sendMediaGroup", map[string]string{"chat_id": chat, "media": string(raw)}, files, &msgs)
+	err := b.upload(ctx, "sendMediaGroup", fields, files, &msgs)
 	return msgs, err
 }
 

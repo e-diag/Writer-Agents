@@ -114,8 +114,8 @@ func TestRepeatCheckDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Verdict != VerdictCrossOK || len(d.Others) != 1 {
-		t.Fatalf("other channel: %+v", d)
+	if d.Verdict != VerdictRepeat || len(d.Others) != 1 {
+		t.Fatalf("other channel must be dropped: %+v", d)
 	}
 	if f.repeat != 1 {
 		t.Fatalf("gray-zone verdict must be cached, model asked %d times", f.repeat)

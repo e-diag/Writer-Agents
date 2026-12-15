@@ -103,13 +103,12 @@ type writePayload struct {
 	Angle     string `json:"angle"`
 }
 
-// enqueueWrites schedules one writer job per channel. The second channel
-// starts a bit later so it can see the first version and word it differently.
+// enqueueWrites schedules the writer job for the one channel the router picked.
 func enqueueWrites(ctx context.Context, tx pgx.Tx, storyID int64, choices []editorial.Choice, now time.Time) error {
-	for i, c := range choices {
+	for _, c := range choices {
 		_, err := queue.Enqueue(ctx, tx, KindWritePost, writePayload{StoryID: storyID, ChannelID: c.ChannelID, Angle: c.Angle}, queue.Options{
 			DedupKey: fmt.Sprintf("write:%d:%s", storyID, c.ChannelID),
-			RunAt:    now.Add(time.Duration(i) * 45 * time.Second),
+			RunAt:    now,
 		})
 		if err != nil {
 			return err
