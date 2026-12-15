@@ -66,10 +66,13 @@ type Recorder interface {
 }
 
 // Price per 1M tokens (and per image) in USD.
+// ImageOutput is USD per 1M image-output tokens. OpenRouter's pricing.image_output
+// is USD per token, so the table stores that number times 1e6, same as Input.
 type Price struct {
-	Input    float64 `json:"input"`
-	Output   float64 `json:"output"`
-	PerImage float64 `json:"per_image"`
+	Input       float64 `json:"input"`
+	Output      float64 `json:"output"`
+	PerImage    float64 `json:"per_image"`
+	ImageOutput float64 `json:"image_output,omitempty"`
 }
 
 // DefaultPrices are list prices read on 2026-12-08 (see docs/MODELS.md).
@@ -89,6 +92,9 @@ var DefaultPrices = map[string]Price{
 	"text-embedding-3-small":        {Input: 0.02},
 	"grok-imagine-image":            {PerImage: 0.02},
 	"gpt-image-2":                   {PerImage: 0.08},
+	// OpenRouter https://openrouter.ai/api/v1/models on 2026-12-15:
+	// prompt 0.000008, completion 0.000015, image_output 0.00003 USD per token.
+	"openai/gpt-5.4-image-2": {Input: 8.00, Output: 15.00, ImageOutput: 30.00},
 }
 
 // FallbackPrice is used for models missing in the price table.
@@ -372,12 +378,14 @@ func (c *Client) GenerateImage(ctx context.Context, prompt string) ([]byte, erro
 			B64 string `json:"b64_json"`
 			URL string `json:"url"`
 		} `json:"data"`
+		Usage imageUsage `json:"usage"`
 	}
 	err := c.post(ctx, p, "/images/generations", payload, &resp)
-	u := Usage{Purpose: "image", Provider: p.Name, Model: r.Model, Images: 1, OK: err == nil}
+	promptTokens, textTokens, imageTokens := resp.Usage.parts()
+	u := Usage{Purpose: "image", Provider: p.Name, Model: r.Model, Images: 1, InputTokens: promptTokens, OutputTokens: textTokens + imageTokens, OK: err == nil}
 	var img []byte
 	if err == nil {
-		u.CostUSD = c.cost(r.Model, 0, 0, 1)
+		u.CostUSD = c.imageCost(r.Model, promptTokens, textTokens, imageTokens)
 		switch {
 		case len(resp.Data) == 0:
 			err = errors.New("no image returned")
@@ -452,6 +460,58 @@ func (c *Client) cost(model string, in, out, images int) float64 {
 		p = FallbackPrice
 	}
 	return float64(in)/1e6*p.Input + float64(out)/1e6*p.Output + float64(images)*p.PerImage
+}
+
+// imageUsage is the usage object OpenAI-compatible image APIs return.
+type imageUsage struct {
+	InputTokens      int `json:"input_tokens"`
+	OutputTokens     int `json:"output_tokens"`
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	InputDetails     struct {
+		TextTokens int `json:"text_tokens"`
+	} `json:"input_tokens_details"`
+	OutputDetails struct {
+		ImageTokens int `json:"image_tokens"`
+		TextTokens  int `json:"text_tokens"`
+	} `json:"output_tokens_details"`
+}
+
+func (u imageUsage) parts() (prompt, text, image int) {
+	prompt = u.InputTokens
+	if prompt == 0 {
+		prompt = u.PromptTokens
+	}
+	image = u.OutputDetails.ImageTokens
+	text = u.OutputDetails.TextTokens
+	if image == 0 && text == 0 {
+		image = u.OutputTokens
+		if image == 0 {
+			image = u.CompletionTokens
+		}
+	}
+	return prompt, text, image
+}
+
+// imageCost is what OpenRouter bills for one generated image.
+// Token-priced models (ImageOutput per 1M image-output tokens) use the usage
+// the provider returns. A missing usage on those models is not the $0.10
+// fallback. Unknown models stay on FallbackPrice.PerImage.
+func (c *Client) imageCost(model string, promptTokens, textTokens, imageTokens int) float64 {
+	p, ok := c.opt.Prices[model]
+	if !ok {
+		return FallbackPrice.PerImage
+	}
+	if p.ImageOutput > 0 && (promptTokens > 0 || textTokens > 0 || imageTokens > 0) {
+		return float64(promptTokens)/1e6*p.Input + float64(textTokens)/1e6*p.Output + float64(imageTokens)/1e6*p.ImageOutput
+	}
+	if p.PerImage > 0 {
+		return p.PerImage
+	}
+	if p.ImageOutput > 0 {
+		return 0
+	}
+	return FallbackPrice.PerImage
 }
 
 func (c *Client) checkBudget(ctx context.Context) error {

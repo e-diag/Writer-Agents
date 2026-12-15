@@ -56,7 +56,11 @@ func (f *fakeLLM) ChatJSON(_ context.Context, req llm.ChatRequest) (llm.ChatResu
 	}
 	switch {
 	case req.System == editorial.DuplicateSystemPrompt:
-		return out(map[string]any{"same_event": true, "match_index": 1})
+		newPart := user
+		if i := strings.Index(user, "Кандидаты:"); i >= 0 {
+			newPart = user[:i]
+		}
+		return out(map[string]any{"same_event": strings.Contains(newPart, "iPhone"), "match_index": 1})
 	case req.Purpose == llm.PurposeVision:
 		return out(map[string]any{"has_watermark": true, "is_ad_banner": false, "description": "смартфон на столе"})
 	case req.Purpose == llm.PurposeClassify:
@@ -67,13 +71,21 @@ func (f *fakeLLM) ChatJSON(_ context.Context, req llm.ChatRequest) (llm.ChatResu
 			a.Headline = "Переговоры"
 		case strings.Contains(user, "Госдума"):
 			a.Headline, a.Category, a.Importance = "Штрафы маркетплейсам за накрутку отзывов", "politics", 0.7
+			a.Topic, a.TopicConfidence = editorial.TopicNews, 0.9
 			a.Channels["ednews"] = editorial.ChannelFit{Fit: 0.9, Angle: "что изменится для покупателей"}
 			a.Channels["edtech"] = editorial.ChannelFit{Fit: 0.2}
 		case strings.Contains(user, "iPhone"):
 			a.Headline, a.Category, a.Importance = "Apple представила iPhone 18 Pro", "tech", 0.8
+			a.Topic, a.TopicConfidence = editorial.TopicTech, 0.95
 			a.Channels["edtech"] = editorial.ChannelFit{Fit: 0.95, Angle: "камера и цена"}
 			a.Channels["ednews"] = editorial.ChannelFit{Fit: 0.7, Angle: "коротко и с юмором"}
 			a.Channels["edai"] = editorial.ChannelFit{Fit: 0.2}
+		case strings.Contains(user, "Казань"):
+			a.IsNews = true
+			a.Headline, a.Importance = "Блогер переезжает в Казань", 0.5
+			a.Topic, a.TopicConfidence = editorial.TopicNews, 0.9
+			a.Facts = []string{"переезд"}
+			a.Channels["ednews"] = editorial.ChannelFit{Fit: 0.8, Angle: "коротко"}
 		default:
 			a.IsNews = false
 		}
@@ -218,6 +230,7 @@ func TestEndToEnd(t *testing.T) {
 		{Source: src("-1001", "technews"), MessageID: "6", Text: "ПОЛУЧАЙ БОНУСЫ ЗА РЕГИСТРАЦИЮ, предложение исчезает через несколько часов! 🌟\n\n📢 Даже небольшой Telegram-канал может зарабатывать на рекламе в Inside!", Meta: pipeline.SignalMeta{HasURLButtons: true}},
 		{Source: src("-1002", "worldnews"), MessageID: "10", Text: "ВСУ атаковали приграничный район, есть разрушения, сообщили местные власти."},
 		{Source: src("-1002", "worldnews"), MessageID: "11", Text: "Госдума приняла закон о штрафах для маркетплейсов за накрутку отзывов, он вступит в силу в марте."},
+		{Source: src("-1002", "worldnews"), MessageID: "12", Text: "Блогер Иван Петров объявил, что переезжает из Москвы в Казань и продаёт квартиру на Арбате."},
 		{Source: src("-1001", "technews"), MessageID: "7", Text: "Стороны начали переговоры о прекращении огня при посредничестве Турции, сообщают дипломаты."},
 	}
 	for _, s := range posts {
@@ -267,12 +280,13 @@ func TestEndToEnd(t *testing.T) {
 		stories[title] = s
 	}
 	rows.Close()
-	require.Len(t, stories, 3)
+	require.Len(t, stories, 4)
 	assert.Equal(t, story{"routed", "", 2}, stories["Apple представила iPhone 18 Pro"])
 	assert.Equal(t, "routed", stories["Штрафы маркетплейсам за накрутку отзывов"].status, "politics is allowed in eDNews")
+	assert.Equal(t, "routed", stories["Блогер переезжает в Казань"].status)
 	assert.Equal(t, story{"rejected", "war topic", 1}, stories["Переговоры"])
 
-	// Posts: iPhone in edtech and ednews, Duma only in ednews.
+	// Posts: iPhone only in edtech, two general stories in ednews.
 	type post struct {
 		text   string
 		media  string
@@ -289,15 +303,18 @@ func TestEndToEnd(t *testing.T) {
 	}
 	rows.Close()
 	require.Len(t, got, 3, "%v", got)
-	newsPhone := got["Apple представила iPhone 18 Pro/ednews"]
+	_, iphoneInNews := got["Apple представила iPhone 18 Pro/ednews"]
+	assert.False(t, iphoneInNews, "a tech story does not go to eDNews")
 	techPhone := got["Apple представила iPhone 18 Pro/edtech"]
 	duma := got["Штрафы маркетплейсам за накрутку отзывов/ednews"]
+	blogger := got["Блогер переезжает в Казань/ednews"]
 	for k, p := range got {
 		assert.NotContains(t, p.text, "—", k)
 		assert.NotContains(t, p.text, "…", k)
 		assert.Equal(t, "scheduled", p.status)
+		assert.True(t, strings.Contains(p.text, "<b>") && strings.Contains(p.text, "</b>"), "title is bold: %s", k)
 	}
-	assert.True(t, strings.HasSuffix(newsPhone.text, `<a href="https://t.me/ediagNews">eDNews</a>`))
+	assert.True(t, strings.HasSuffix(blogger.text, `<a href="https://t.me/ediagNews">eDNews</a>`))
 	assert.True(t, strings.HasSuffix(techPhone.text, `<a href="https://t.me/eD_Tech_News">eDTech</a>`))
 	assert.NotContains(t, techPhone.text, "eDNews")
 	assert.Contains(t, techPhone.text, "&amp; это без скидок")
@@ -356,6 +373,36 @@ func TestEndToEnd(t *testing.T) {
 	assert.ErrorIs(t, err, moderation.ErrNotPending)
 	_, err = mod.RequestDeletion(ctx, postID, "ещё раз", "test")
 	assert.ErrorIs(t, err, moderation.ErrNotPublished, "a deleted post cannot be deleted again")
+}
+
+func TestUpdateRepliesToOriginal(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	orig := insertPost(t, e, "ednews", false, 0.4)
+	_, err := e.pool.Exec(ctx, `UPDATE posts SET status='published', telegram_message_ids='{42}', published_at=$2 WHERE id=$1`, orig, e.now.Add(-2*time.Hour))
+	require.NoError(t, err)
+	upd := insertPost(t, e, "ednews", false, 0.9)
+	_, err = e.pool.Exec(ctx, `UPDATE posts SET update_of=$2, text='<b>Суд перенёс заседание на июнь.</b>' WHERE id=$1`, upd, orig)
+	require.NoError(t, err)
+
+	require.NoError(t, e.publisher().Tick(ctx))
+	sent := e.tg.Calls("sendMessage")
+	require.NotEmpty(t, sent)
+	assert.Contains(t, sent[len(sent)-1].Params["reply_parameters"], `"message_id":42`)
+	assert.Contains(t, sent[len(sent)-1].Params["reply_parameters"], `"allow_sending_without_reply":true`)
+	assert.NotContains(t, sent[len(sent)-1].Params["text"], "Обновление")
+
+	e.now = e.now.Add(time.Hour)
+	_, err = e.pool.Exec(ctx, `UPDATE posts SET status='deleted' WHERE id=$1`, orig)
+	require.NoError(t, err)
+	again := insertPost(t, e, "edtech", false, 0.9)
+	_, err = e.pool.Exec(ctx, `UPDATE posts SET update_of=$2 WHERE id=$1`, again, orig)
+	require.NoError(t, err)
+	before := len(e.tg.Calls("sendMessage"))
+	require.NoError(t, e.publisher().Tick(ctx))
+	msgs := e.tg.Calls("sendMessage")
+	require.Greater(t, len(msgs), before)
+	assert.NotContains(t, msgs[len(msgs)-1].Params["reply_parameters"], "message_id", "a deleted original is a normal post")
 }
 
 func mustInt(t *testing.T, s string) int64 {

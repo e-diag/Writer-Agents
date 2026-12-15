@@ -163,7 +163,11 @@ class Collector:
         except Exception as exc:  # noqa: BLE001
             log.warning("download failed %s/%s: %s", chat_id, m.id, exc)
             return None
-        return {"kind": kind, "path": path, "size_bytes": os.path.getsize(path)}
+        file_id = ""
+        f = getattr(m, "file", None)
+        if f is not None and getattr(f, "id", None):
+            file_id = str(f.id)
+        return {"kind": kind, "path": path, "size_bytes": os.path.getsize(path), "file_unique_id": file_id}
 
     async def backfill(self, chat_ids: set[int], minutes: int) -> None:
         since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)

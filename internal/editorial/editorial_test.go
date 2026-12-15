@@ -119,14 +119,63 @@ func TestRouteHardRules(t *testing.T) {
 
 func TestRouteCapsAndSorts(t *testing.T) {
 	d := Route(analysis(), defaults(t), 2)
-	require.Len(t, d.Choices, 2)
+	require.Len(t, d.Choices, 1, "one event goes to one channel")
 	assert.Equal(t, "ednews", d.Choices[0].ChannelID)
-	assert.Equal(t, "edtech", d.Choices[1].ChannelID)
 	assert.False(t, d.Urgent)
 
 	a := analysis()
 	a.Channels = map[string]ChannelFit{"edai": {Fit: 0.1}}
 	assert.Equal(t, "no matching channel", Route(a, defaults(t), 2).Reject)
+}
+
+func TestRouteTopicSplit(t *testing.T) {
+	ps := defaults(t)
+	all := map[string]ChannelFit{
+		"ednews": {Fit: 0.95, Angle: "коротко"},
+		"edtech": {Fit: 0.9, Angle: "для читателя"},
+		"edai":   {Fit: 0.92, Angle: "модели"},
+	}
+
+	ai := analysis()
+	ai.Channels = all
+	ai.Topic, ai.TopicConfidence = "AI", 0.91
+	ai.Clamp()
+	d := Route(ai, ps, 2)
+	require.Len(t, d.Choices, 1)
+	assert.Equal(t, "edai", d.Choices[0].ChannelID, "AI as the main subject goes to eDiag AI even if eDNews scores higher")
+
+	low := ai
+	low.TopicConfidence = 0.4
+	low.Channels = map[string]ChannelFit{"edai": {Fit: 0.95}, "ednews": {Fit: 0.8}}
+	d = Route(low, ps, 2)
+	require.Len(t, d.Choices, 1)
+	assert.Equal(t, "ednews", d.Choices[0].ChannelID, "low confidence does not open eDiag AI")
+
+	mention := analysis()
+	mention.Topic, mention.TopicConfidence = TopicNews, 0.9
+	mention.Channels = map[string]ChannelFit{"edai": {Fit: 0.8, Angle: "упомянули ИИ"}, "ednews": {Fit: 0.85}}
+	d = Route(mention, ps, 2)
+	require.Len(t, d.Choices, 1)
+	assert.Equal(t, "ednews", d.Choices[0].ChannelID, "a passing AI mention is not an eDiag AI story")
+
+	tech := analysis()
+	tech.Topic, tech.TopicConfidence = TopicTech, 0.93
+	tech.Channels = all
+	d = Route(tech, ps, 2)
+	require.Len(t, d.Choices, 1)
+	assert.Equal(t, "edtech", d.Choices[0].ChannelID, "a tech story goes to eDTech, not eDNews (ediagNews/1447)")
+
+	gadget := analysis()
+	gadget.Topic, gadget.TopicConfidence = TopicTech, 0.88
+	gadget.Channels = map[string]ChannelFit{"ednews": {Fit: 0.95}, "edai": {Fit: 0.7}, "edtech": {Fit: 0.5}}
+	assert.Equal(t, "no matching channel", Route(gadget, ps, 2).Reject, "tech does not fall through to eDNews when eDTech fit is too low")
+
+	crypto := analysis()
+	crypto.Topic, crypto.TopicConfidence = TopicOther, 0.86
+	crypto.Channels = map[string]ChannelFit{"edai": {Fit: 0.75}, "ednews": {Fit: 0.7}}
+	d = Route(crypto, ps, 2)
+	require.Len(t, d.Choices, 1)
+	assert.Equal(t, "ednews", d.Choices[0].ChannelID)
 }
 
 func TestClamp(t *testing.T) {
@@ -136,6 +185,12 @@ func TestClamp(t *testing.T) {
 	assert.Equal(t, 0.0, a.Humor)
 	assert.Equal(t, UrgencyNormal, a.Urgency)
 	assert.Equal(t, 1.0, a.Channels["x"].Fit)
+	assert.Equal(t, "", a.Topic)
+
+	b := Analysis{Topic: " AI ", TopicConfidence: 2}
+	b.Clamp()
+	assert.Equal(t, TopicAI, b.Topic)
+	assert.Equal(t, 1.0, b.TopicConfidence)
 }
 
 func msk(t *testing.T, h, m int) time.Time {
@@ -222,17 +277,26 @@ func TestPrompts(t *testing.T) {
 	assert.Contains(t, sys, "ednews")
 	assert.Contains(t, sys, "is_war")
 	assert.Contains(t, sys, "Политика разрешена")
+	assert.Contains(t, sys, "topic_confidence")
+	assert.Contains(t, sys, "криптоновость")
+	assert.Contains(t, sys, "edtech")
 	assert.NotContains(t, withoutDashRule(sys), "—")
+	news := byID(ps, "ednews")
+	assert.Contains(t, news.Topics, "блогеры")
+	assert.Contains(t, strings.ToLower(news.Topics), "искусственный интеллект")
+	assert.Contains(t, byID(ps, "edtech").Style, "<b>")
+	assert.Contains(t, news.Style, "<b>")
+	assert.Contains(t, news.Examples[0], "<b>")
 
 	w := WriterSystemPrompt(byID(ps, "edtech"))
 	assert.Contains(t, w, "eDTech")
 	assert.Contains(t, w, "Тема войны запрещена")
 	assert.NotContains(t, withoutDashRule(w), "—", "only the rule line may mention the em dash")
 
-	u := WriterUserPrompt(WriterInput{Analysis: Analysis{Headline: "Заголовок", Facts: []string{"факт"}}, OtherVersions: []string{"версия для другого канала"}, Feedback: []string{"убери тире"}})
+	u := WriterUserPrompt(WriterInput{Analysis: Analysis{Headline: "Заголовок", Facts: []string{"факт"}}, Feedback: []string{"убери тире"}})
 	assert.Contains(t, u, "факт")
-	assert.Contains(t, u, "версия для другого канала")
 	assert.Contains(t, u, "убери тире")
+	assert.NotContains(t, u, "другого нашего канала")
 
 	assert.Contains(t, DuplicateUserPrompt("новость", []string{"кандидат"}), "кандидат")
 	assert.NotEmpty(t, ImagePrompt("Заголовок", "описание"))

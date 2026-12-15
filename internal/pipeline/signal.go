@@ -19,9 +19,11 @@ import (
 
 // MediaItem is a media file reference stored with signals and posts.
 type MediaItem struct {
-	Kind      string `json:"kind"`
-	Path      string `json:"path"`
-	SizeBytes int64  `json:"size_bytes,omitempty"`
+	Kind         string `json:"kind"`
+	Path         string `json:"path"`
+	SizeBytes    int64  `json:"size_bytes,omitempty"`
+	FileUniqueID string `json:"file_unique_id,omitempty"`
+	URL          string `json:"url,omitempty"`
 }
 
 // SignalMeta is collector metadata of a source post.
@@ -280,8 +282,8 @@ func insertMedia(ctx context.Context, tx pgx.Tx, storyID, signalID int64, media 
 		default:
 			continue
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO story_media (story_id, signal_id, kind, path, size_bytes, sort_order) VALUES ($1,$2,$3,$4,$5,$6)`,
-			storyID, signalID, m.Kind, m.Path, m.SizeBytes, i); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO story_media (story_id, signal_id, kind, path, size_bytes, sort_order, file_unique_id, source_url) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+			storyID, signalID, m.Kind, m.Path, m.SizeBytes, i, m.FileUniqueID, m.URL); err != nil {
 			return err
 		}
 	}

@@ -2,14 +2,16 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-
-	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
@@ -201,7 +203,7 @@ func (p *Pipeline) UsableMedia(ctx context.Context, storyID int64) ([]MediaItem,
 	if p.Cfg.UncheckedPhotoKeep {
 		statuses = append(statuses, MediaUnchecked)
 	}
-	rows, err := p.Pool.Query(ctx, `SELECT kind, path, size_bytes FROM story_media WHERE story_id=$1 AND check_status = ANY($2) ORDER BY sort_order, id LIMIT 10`, storyID, statuses)
+	rows, err := p.Pool.Query(ctx, `SELECT kind, path, size_bytes, file_unique_id, source_url FROM story_media WHERE story_id=$1 AND check_status = ANY($2) ORDER BY sort_order, id LIMIT 10`, storyID, statuses)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +211,7 @@ func (p *Pipeline) UsableMedia(ctx context.Context, storyID int64) ([]MediaItem,
 	var out []MediaItem
 	for rows.Next() {
 		var m MediaItem
-		if err := rows.Scan(&m.Kind, &m.Path, &m.SizeBytes); err != nil {
+		if err := rows.Scan(&m.Kind, &m.Path, &m.SizeBytes, &m.FileUniqueID, &m.URL); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -217,9 +219,10 @@ func (p *Pipeline) UsableMedia(ctx context.Context, storyID int64) ([]MediaItem,
 	return NormalizeMedia(out), rows.Err()
 }
 
-// NormalizeMedia makes a set Telegram can send: an animation goes alone,
-// albums contain only photos and videos.
+// NormalizeMedia makes a set Telegram can send: duplicates are dropped, an
+// animation goes alone, albums contain only photos and videos.
 func NormalizeMedia(in []MediaItem) []MediaItem {
+	in = DedupMedia(in)
 	if len(in) == 0 {
 		return nil
 	}
@@ -232,4 +235,74 @@ func NormalizeMedia(in []MediaItem) []MediaItem {
 		in = in[:10]
 	}
 	return in
+}
+
+// DedupMedia drops repeated photos and videos before an album is sent.
+// Two items are the same when they share a Telegram file_unique_id, otherwise
+// a sha256 of the downloaded bytes, otherwise a normalized URL.
+func DedupMedia(in []MediaItem) []MediaItem {
+	if len(in) < 2 {
+		return in
+	}
+	seen := map[string]bool{}
+	var out []MediaItem
+	for _, m := range in {
+		keys := mediaKeys(m)
+		dup := false
+		for _, k := range keys {
+			if seen[k] {
+				dup = true
+				break
+			}
+		}
+		for _, k := range keys {
+			seen[k] = true
+		}
+		if dup {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func mediaKeys(m MediaItem) []string {
+	var keys []string
+	if id := strings.TrimSpace(m.FileUniqueID); id != "" {
+		keys = append(keys, "id:"+id)
+	}
+	if sum, ok := fileSHA256(m.Path); ok {
+		keys = append(keys, "sha:"+sum)
+	}
+	if u := normalizeMediaURL(m.URL); u != "" {
+		keys = append(keys, "url:"+u)
+	}
+	return keys
+}
+
+func fileSHA256(path string) (string, bool) {
+	if path == "" {
+		return "", false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) == 0 {
+		return "", false
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), true
+}
+
+func normalizeMediaURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return strings.TrimRight(raw, "/")
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/")
 }

@@ -143,6 +143,11 @@ type postRow struct {
 	Length    int
 }
 
+// jsonbMediaCount is how many media items a post has. posts.media is sometimes
+// a JSON scalar (a nil Go slice is stored as null), and jsonb_array_length
+// then fails with SQLSTATE 22023 "cannot get array length of a scalar".
+const jsonbMediaCount = `(CASE WHEN jsonb_typeof(p.media) = 'array' THEN jsonb_array_length(p.media) ELSE 0 END)`
+
 // Weekly builds the stats digest for the previous 7 days and asks the model
 // for conclusions. Results are stored in insights and style hints in kv.
 func (s *Service) Weekly(ctx context.Context, job queue.Job) error {
@@ -152,27 +157,8 @@ func (s *Service) Weekly(ctx context.Context, job queue.Job) error {
 	if err := json.Unmarshal(job.Payload, &in); err != nil {
 		return &queue.Permanent{Err: err}
 	}
-	rows, err := s.Pool.Query(ctx, `
-		SELECT p.channel_id, p.text, COALESCE(st.views,0), COALESCE(st.reactions_total,0), COALESCE(st.forwards,0),
-		       EXTRACT(HOUR FROM p.published_at AT TIME ZONE 'Europe/Moscow')::int, jsonb_array_length(p.media) > 0
-		FROM posts p
-		LEFT JOIN LATERAL (SELECT views, reactions_total, forwards FROM post_stats WHERE post_id=p.id ORDER BY captured_at DESC LIMIT 1) st ON true
-		WHERE p.status='published' AND p.published_at > now() - interval '7 days'`)
+	byChannel, err := s.loadWeekPosts(ctx)
 	if err != nil {
-		return err
-	}
-	byChannel := map[string][]postRow{}
-	for rows.Next() {
-		var r postRow
-		if err := rows.Scan(&r.ChannelID, &r.Text, &r.Views, &r.Reactions, &r.Forwards, &r.Hour, &r.HasMedia); err != nil {
-			rows.Close()
-			return err
-		}
-		r.Length = len([]rune(policy.PlainText(r.Text)))
-		byChannel[r.ChannelID] = append(byChannel[r.ChannelID], r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	digest := s.digest(ctx, byChannel)
@@ -217,6 +203,29 @@ func (s *Service) Weekly(ctx context.Context, job queue.Job) error {
 		}
 	}
 	return nil
+}
+
+func (s *Service) loadWeekPosts(ctx context.Context) (map[string][]postRow, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT p.channel_id, p.text, COALESCE(st.views,0), COALESCE(st.reactions_total,0), COALESCE(st.forwards,0),
+		       EXTRACT(HOUR FROM p.published_at AT TIME ZONE 'Europe/Moscow')::int, `+jsonbMediaCount+` > 0
+		FROM posts p
+		LEFT JOIN LATERAL (SELECT views, reactions_total, forwards FROM post_stats WHERE post_id=p.id ORDER BY captured_at DESC LIMIT 1) st ON true
+		WHERE p.status='published' AND p.published_at > now() - interval '7 days'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byChannel := map[string][]postRow{}
+	for rows.Next() {
+		var r postRow
+		if err := rows.Scan(&r.ChannelID, &r.Text, &r.Views, &r.Reactions, &r.Forwards, &r.Hour, &r.HasMedia); err != nil {
+			return nil, err
+		}
+		r.Length = len([]rune(policy.PlainText(r.Text)))
+		byChannel[r.ChannelID] = append(byChannel[r.ChannelID], r)
+	}
+	return byChannel, rows.Err()
 }
 
 func (s *Service) digest(ctx context.Context, byChannel map[string][]postRow) string {

@@ -44,10 +44,11 @@ func New(pool *pgxpool.Pool, bot *telegram.Bot, chatID int64, log *slog.Logger) 
 }
 
 // Raise records an alert and sends it unless the same key fired recently.
+// llm-budget is sent at most once per UTC day: the budget stays exhausted
+// until midnight, and a 30 minute cooldown was paging the owner all day.
 func (a *Alerter) Raise(ctx context.Context, key, severity, message string) {
 	a.log.Warn("alert", "key", key, "severity", severity, "message", message)
-	var recent bool
-	err := a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM alerts WHERE key=$1 AND created_at > now()-$2::interval)`, key, a.cooldownFor(key).String()).Scan(&recent)
+	recent, err := a.alreadyRaised(ctx, key)
 	if err != nil {
 		a.log.Error("alert lookup", "err", err)
 	}
@@ -73,6 +74,22 @@ func (a *Alerter) Raise(ctx context.Context, key, severity, message string) {
 		return
 	}
 	_, _ = a.pool.Exec(ctx, `UPDATE alerts SET delivered_at=now() WHERE id=$1`, id)
+}
+
+func (a *Alerter) alreadyRaised(ctx context.Context, key string) (bool, error) {
+	var recent bool
+	var err error
+	if key == "llm-budget" {
+		err = a.pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM alerts
+				WHERE key=$1
+				  AND created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+			)`, key).Scan(&recent)
+		return recent, err
+	}
+	err = a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM alerts WHERE key=$1 AND created_at > now()-$2::interval)`, key, a.cooldownFor(key).String()).Scan(&recent)
+	return recent, err
 }
 
 func (a *Alerter) cooldownFor(key string) time.Duration {

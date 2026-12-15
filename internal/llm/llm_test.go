@@ -178,3 +178,50 @@ func TestEmbedAndImage(t *testing.T) {
 	_, err = none.GenerateImage(context.Background(), "p")
 	assert.ErrorIs(t, err, ErrNotConfigured)
 }
+
+func TestGPT54Image2Price(t *testing.T) {
+	p, ok := DefaultPrices["openai/gpt-5.4-image-2"]
+	require.True(t, ok)
+	// openrouter.ai/api/v1/models on 2026-12-15: prompt 0.000008, completion 0.000015,
+	// image_output 0.00003 USD per token.
+	assert.Equal(t, 8.0, p.Input)
+	assert.Equal(t, 15.0, p.Output)
+	assert.Equal(t, 30.0, p.ImageOutput)
+
+	c, err := New(Options{Prices: DefaultPrices})
+	require.NoError(t, err)
+	assert.InDelta(t, FallbackPrice.PerImage, c.imageCost("missing/model", 20, 0, 521), 1e-9)
+	want := 20.0/1e6*8 + 521.0/1e6*30
+	assert.InDelta(t, want, c.imageCost("openai/gpt-5.4-image-2", 20, 0, 521), 1e-12)
+	assert.Less(t, want, 0.02, "a normal image is not the $0.10 fallback")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/images/generations", r.URL.Path)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []any{map[string]any{"b64_json": base64.StdEncoding.EncodeToString([]byte("PNGDATA"))}},
+			"usage": map[string]any{
+				"input_tokens":  20,
+				"output_tokens": 521,
+				"output_tokens_details": map[string]any{
+					"image_tokens": 521,
+					"text_tokens":  0,
+				},
+			},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	rec := &memRecorder{}
+	c, err = New(Options{
+		Providers:  []Provider{{Name: "openrouter", BaseURL: srv.URL, APIKey: "key"}},
+		ImageRoute: "openrouter:openai/gpt-5.4-image-2",
+		Prices:     DefaultPrices,
+		Recorder:   rec,
+	})
+	require.NoError(t, err)
+	img, err := c.GenerateImage(context.Background(), "editorial illustration")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("PNGDATA"), img)
+	require.Len(t, rec.items, 1)
+	assert.InDelta(t, want, rec.items[0].CostUSD, 1e-12)
+	assert.NotEqual(t, 0.10, rec.items[0].CostUSD)
+}

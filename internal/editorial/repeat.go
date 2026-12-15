@@ -60,6 +60,3 @@ func RepeatUserPrompt(candidate, existing, existingPost string) string {
 	}
 	return b.String()
 }
-
-// UpdatePrefix starts every post written as an update to an earlier one.
-const UpdatePrefix = "Обновление:"

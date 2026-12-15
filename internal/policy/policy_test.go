@@ -61,6 +61,11 @@ func TestCheckStyle(t *testing.T) {
 	assert.Equal(t, "ne_a", vs[0].Rule)
 	assert.True(t, HasBlocking(vs))
 
+	vs = CheckStyle("Это прогноз, а не утверждённый план.", 500)
+	require.Len(t, vs, 1, "mirror form, ediagAI/794")
+	assert.Equal(t, "ne_a", vs[0].Rule)
+	assert.Empty(t, CheckStyle("Суд перенесли на май, а ответчик подал апелляцию.", 500))
+
 	vs = CheckStyle("<b>Заголовок</b>\nТекст — с тире…", 500)
 	rules := []string{}
 	for _, v := range vs {
@@ -85,6 +90,25 @@ func TestValidateHTML(t *testing.T) {
 	assert.Equal(t, "a & b", PlainText("<b>a</b> &amp; b"))
 	assert.Equal(t, "Tom &amp; Jerry", FixAmpersands("Tom & Jerry"))
 	assert.Equal(t, "a &amp; b", FixAmpersands("a &amp; b"))
+}
+
+func TestBoldFirstLine(t *testing.T) {
+	got := BoldFirstLine("Япония подняла ставку\n\nЭто максимум за 31 год.")
+	assert.Equal(t, "<b>Япония подняла ставку</b>\n\nЭто максимум за 31 год.", got)
+	assert.NoError(t, ValidateHTML(got))
+	assert.NotContains(t, got, "&lt;", "the bold tags stay real HTML")
+	assert.Equal(t, got, BoldFirstLine(got))
+
+	already := "<b>🤖 Уже жирный заголовок</b>\n\nДальше текст."
+	assert.Equal(t, already, BoldFirstLine(already))
+
+	partial := BoldFirstLine("<b>iPhone 18 Pro</b>: камера и цена")
+	assert.Equal(t, "<b>iPhone 18 Pro: камера и цена</b>", partial)
+	assert.NoError(t, ValidateHTML(partial))
+
+	escaped := EscapeHTML("<b>Заголовок</b>")
+	assert.Equal(t, "&lt;b&gt;Заголовок&lt;/b&gt;", escaped)
+	assert.NotContains(t, BoldFirstLine("Заголовок"), "&lt;b&gt;")
 }
 
 func TestStripSourcePromotion(t *testing.T) {

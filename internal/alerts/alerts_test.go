@@ -35,3 +35,35 @@ func TestRaise(t *testing.T) {
 	assert.Equal(t, 2, n)
 	assert.Equal(t, 1, delivered)
 }
+
+func TestLLMBudgetOncePerUTCDay(t *testing.T) {
+	pool := testdb.Open(t)
+	tg := telegramtest.New(t)
+	a := alerts.New(pool, telegram.New(tg.Token, tg.URL), 555, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx := context.Background()
+
+	_, err := pool.Exec(ctx, `
+		INSERT INTO alerts (key, severity, message, created_at, delivered_at)
+		VALUES ('llm-budget', 'critical', 'вчера',
+			(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - interval '1 minute',
+			(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - interval '1 minute')`)
+	require.NoError(t, err)
+
+	a.Raise(ctx, "llm-budget", alerts.Critical, "лимит на сегодня")
+	a.Raise(ctx, "llm-budget", alerts.Critical, "повтор в ту же минуту")
+	_, err = pool.Exec(ctx, `
+		UPDATE alerts SET created_at = GREATEST(
+			(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') + interval '1 second',
+			now() - interval '3 hours')
+		WHERE key='llm-budget' AND message='лимит на сегодня'`)
+	require.NoError(t, err)
+	a.Raise(ctx, "llm-budget", alerts.Critical, "повтор через несколько часов, но в те же сутки UTC")
+
+	assert.Len(t, tg.Calls("sendMessage"), 1, "one llm-budget alert per UTC day, including after the 30 minute cooldown")
+	var today int
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*) FROM alerts
+		WHERE key='llm-budget'
+		  AND created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`).Scan(&today))
+	assert.Equal(t, 1, today)
+}
