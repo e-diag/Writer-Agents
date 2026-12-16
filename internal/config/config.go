@@ -80,6 +80,13 @@ type Config struct {
 	XListID       string
 	XPollInterval time.Duration
 	XAPIBase      string
+
+	// Threads mirror of eDNews. Enabled only when the flag is on and both
+	// credentials are set. A missing token keeps the mirror off.
+	ThreadsEnabled     bool
+	ThreadsAccessToken string
+	ThreadsUserID      string
+	ThreadsAPIBase     string
 }
 
 // Load reads configuration from the environment.
@@ -143,7 +150,12 @@ func Load() (*Config, error) {
 		XListID:       env("X_LIST_ID", ""),
 		XPollInterval: envDuration("X_POLL_INTERVAL", 10*time.Minute),
 		XAPIBase:      env("X_API_BASE", "https://api.x.com/2"),
+
+		ThreadsAccessToken: env("THREADS_ACCESS_TOKEN", ""),
+		ThreadsUserID:      env("THREADS_USER_ID", ""),
+		ThreadsAPIBase:     env("THREADS_API_BASE", "https://graph.threads.net"),
 	}
+	c.ThreadsEnabled = envBool("THREADS_ENABLED", false) && c.ThreadsAccessToken != "" && c.ThreadsUserID != ""
 	var err error
 	if c.AdminUserIDs, err = envInt64List("ADMIN_TELEGRAM_USER_IDS"); err != nil {
 		return nil, err

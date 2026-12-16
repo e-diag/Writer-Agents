@@ -26,6 +26,9 @@ func TestLoadDefaultsAndValidate(t *testing.T) {
 	assert.True(t, c.IsAdmin(22))
 	assert.False(t, c.IsAdmin(33))
 	assert.Equal(t, int64(11), c.AlertChatID)
+	assert.Equal(t, 3.0, c.DailyBudgetUSD)
+	assert.False(t, c.ThreadsEnabled)
+	assert.Equal(t, "https://graph.threads.net", c.ThreadsAPIBase)
 
 	t.Setenv("X_ENABLED", "true")
 	_, err = Load()
@@ -40,4 +43,20 @@ func TestLoadDefaultsAndValidate(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
 	_, err = Load()
 	assert.Error(t, err)
+}
+
+func TestThreadsFlagNeedsCredentials(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("THREADS_ENABLED", "true")
+	c, err := Load()
+	require.NoError(t, err)
+	assert.False(t, c.ThreadsEnabled, "missing token keeps the mirror off")
+
+	t.Setenv("THREADS_ACCESS_TOKEN", "token")
+	t.Setenv("THREADS_USER_ID", "1789")
+	c, err = Load()
+	require.NoError(t, err)
+	assert.True(t, c.ThreadsEnabled)
+	assert.Equal(t, "token", c.ThreadsAccessToken)
+	assert.Equal(t, "1789", c.ThreadsUserID)
 }
