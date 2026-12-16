@@ -44,7 +44,10 @@ func TestDefaultProfiles(t *testing.T) {
 	assert.Contains(t, strings.ToLower(byID(ps, "ednews").Topics), "политик", "politics is allowed in eDNews")
 	assert.Equal(t, "https://t.me/ediagNews/42", byID(ps, "ednews").PostLink(42))
 
-	// Minimal intervals between regular posts: eDNews 30 min, others unchanged.
+	// Daily caps and minimal intervals. Intervals stay put when the caps change.
+	assert.Equal(t, 36, byID(ps, "ednews").MaxPostsPerDay)
+	assert.Equal(t, 24, byID(ps, "edtech").MaxPostsPerDay)
+	assert.Equal(t, 20, byID(ps, "edai").MaxPostsPerDay)
 	assert.Equal(t, 30*time.Minute, byID(ps, "ednews").MinInterval())
 	assert.Equal(t, 35*time.Minute, byID(ps, "edtech").MinInterval())
 	assert.Equal(t, 40*time.Minute, byID(ps, "edai").MinInterval())

@@ -323,6 +323,7 @@ func serve(args []string) error {
 			if bot != nil && !cfg.DryRun {
 				go verifyBotRights(ctx, bot, profiles, alerter, log)
 			}
+			opsSvc.Publisher = pub
 			start("publisher", func() { pub.Run(ctx) })
 		}
 	}

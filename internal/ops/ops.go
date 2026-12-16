@@ -89,6 +89,10 @@ type Ops struct {
 	Log       *slog.Logger
 	// EnsureHooks run at the end of every watchdog pass (scheduled jobs).
 	EnsureHooks []func(context.Context)
+	// Publisher is supervised by the watchdog (nil when this process has no publisher role).
+	Publisher PublisherControl
+
+	heal healState
 }
 
 // Status collects the current status.
@@ -282,11 +286,31 @@ func (o *Ops) checkSilence(ctx context.Context, st Status) {
 // from the later of the last post and the window opening, so the morning start
 // does not alert for the night pause.
 func (o *Ops) checkNoPosts(ctx context.Context, st Status, now time.Time) {
+	h, herr := o.publisherHealth(ctx, st, now)
+	if herr != nil {
+		o.Log.Error("watchdog publisher health", "err", herr)
+	}
+	alertNow, expected := false, false
+	if herr == nil {
+		alertNow, expected = o.watchPublisher(h, now)
+	}
 	if o.Cfg.NoPostsAlertAfter <= 0 {
 		return
 	}
 	ref, ok := NoPostsSince(st.Channels, o.Profiles, now)
 	if !ok || now.Sub(ref) <= o.Cfg.NoPostsAlertAfter {
+		// Still alert early when a stuck publisher did not recover after the restart.
+		if !alertNow || h.SilentFor <= StuckAfter {
+			return
+		}
+	}
+	if herr == nil && expected {
+		// Caps, pauses, a closed window, or posts held by the interval.
+		// An empty queue after the daily cap is the normal end of the day.
+		return
+	}
+	if herr == nil && h.Stuck() && !alertNow {
+		// Self-healing restart is in progress; alert only if it did not help.
 		return
 	}
 	loc, err := time.LoadLocation(o.Cfg.Timezone)
@@ -297,7 +321,18 @@ func (o *Ops) checkNoPosts(ctx context.Context, st Status, now time.Time) {
 	if lp := lastPublished(st.Channels); lp != nil {
 		last = lp.In(loc).Format("02.01 15:04")
 	}
-	o.Alerts.Raise(ctx, "no-posts", alerts.Critical, fmt.Sprintf("Ни в одном канале нет публикаций уже %d мин в окне публикаций (последний пост: %s МСК). Проверь фильтры классификатора, очередь и бюджет LLM.", int(now.Sub(ref).Minutes()), last))
+	mins := int(now.Sub(ref).Minutes())
+	if !ok {
+		mins = int(h.SilentFor.Minutes())
+	}
+	msg := fmt.Sprintf("Ни в одном канале нет публикаций уже %d мин в окне публикаций (последний пост: %s МСК). Проверь фильтры классификатора, очередь и бюджет LLM.", mins, last)
+	if herr == nil {
+		msg += overdueNote(h)
+		if alertNow {
+			msg += " Перезапуск цикла публикации не помог."
+		}
+	}
+	o.Alerts.Raise(ctx, "no-posts", alerts.Critical, msg)
 }
 
 // NoPostsSince returns the moment the silence started counting: the latest

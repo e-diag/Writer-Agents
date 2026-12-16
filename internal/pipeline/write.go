@@ -44,6 +44,19 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 	if err != nil {
 		return err
 	}
+	// The daily cap is already spent. Urgent posts that bypass it are written
+	// as before. Everyone else is dropped before the writer (and the repeat
+	// check) so the model is not called.
+	if _, bypass := editorial.Plan(prof, p.now(), sa.Analysis.Importance, sa.Urgent); !bypass {
+		capped, err := p.atDailyCap(ctx, prof)
+		if err != nil {
+			return err
+		}
+		if capped {
+			p.Log.Info("skipping draft: channel reached its daily cap", "story", in.StoryID, "channel", in.ChannelID, "cap", prof.MaxPostsPerDay)
+			return nil
+		}
+	}
 	sources, err := p.storySources(ctx, in.StoryID, 4)
 	if err != nil {
 		return err
@@ -163,6 +176,54 @@ func (p *Pipeline) WritePost(ctx context.Context, job queue.Job) error {
 		return err
 	})
 	return p.budgetAware(ctx, err)
+}
+
+// keepWritable removes channels that already published MaxPostsPerDay posts
+// since local midnight (Moscow for these profiles). Urgent posts that bypass
+// the cap stay, so a breaking story is still routed. When nothing is left the
+// caller drops the story and does not enqueue media or post.write.
+func (p *Pipeline) keepWritable(ctx context.Context, storyID int64, choices []editorial.Choice, urgent bool, importance float64) ([]editorial.Choice, error) {
+	if len(choices) == 0 {
+		return choices, nil
+	}
+	kept := make([]editorial.Choice, 0, len(choices))
+	for _, c := range choices {
+		prof, ok := p.profile(c.ChannelID)
+		if !ok || prof.Disabled {
+			continue
+		}
+		if _, bypass := editorial.Plan(prof, p.now(), importance, urgent); bypass {
+			kept = append(kept, c)
+			continue
+		}
+		capped, err := p.atDailyCap(ctx, prof)
+		if err != nil {
+			return nil, err
+		}
+		if capped {
+			p.Log.Info("skipping channel at daily cap", "story", storyID, "channel", c.ChannelID, "cap", prof.MaxPostsPerDay)
+			continue
+		}
+		kept = append(kept, c)
+	}
+	return kept, nil
+}
+
+// atDailyCap reports whether the channel already published its daily limit.
+// The count matches the publisher: published and dry-run posts since local midnight.
+func (p *Pipeline) atDailyCap(ctx context.Context, prof editorial.Profile) (bool, error) {
+	if prof.MaxPostsPerDay <= 0 {
+		return false, nil
+	}
+	var n int
+	err := p.Pool.QueryRow(ctx, `
+		SELECT count(*) FROM posts
+		WHERE channel_id = $1 AND status IN ('published', 'dry_run') AND published_at >= $2`,
+		prof.ID, editorial.ClockFor(prof).DayStart(p.now())).Scan(&n)
+	if err != nil {
+		return false, err
+	}
+	return n >= prof.MaxPostsPerDay, nil
 }
 
 // repeatLockKey serializes the final repeat check and scheduling of drafts.
