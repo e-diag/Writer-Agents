@@ -12,6 +12,7 @@ import (
 // PublisherControl is the part of the publisher the watchdog supervises.
 type PublisherControl interface {
 	LastTick() time.Time
+	StartedAt() time.Time
 	RestartLoop()
 }
 
@@ -26,6 +27,15 @@ const LoopStaleAfter = 3 * time.Minute
 // gives up and alerts.
 const healGrace = 10 * time.Minute
 
+// PublisherStartupGrace is how long after the publisher starts before the
+// watchdog may call it stuck. One publish-loop tick is added on top, so the
+// first cycle can finish. Override with PUBLISHER_STARTUP_GRACE.
+const PublisherStartupGrace = 10 * time.Minute
+
+// publishTickSlack is the default publish-loop interval. Startup grace is at
+// least this long plus PublisherStartupGrace.
+const publishTickSlack = 10 * time.Second
+
 // PublisherHealth is what the watchdog knows about publishing right now.
 type PublisherHealth struct {
 	Overdue     int // scheduled posts with not_before < now and not expired
@@ -37,15 +47,30 @@ type PublisherHealth struct {
 	LoopStale bool // the publish loop has not completed a tick recently
 	SilentFor time.Duration
 	Silent    bool // no publication for StuckAfter while a window is open
+	// InGrace is true until the publisher has had startup grace after it
+	// started. A fresh process with an old backlog is not stuck yet.
+	InGrace bool
 }
 
 // Stuck reports whether posts that could go out now are waiting and nothing
 // was published for StuckAfter, or the publish loop itself stopped ticking.
+// Time before the publisher started, and time when publishing was blocked
+// (daily cap, closed window, pause), does not count. During startup grace
+// the watchdog does not judge the loop stuck.
 func (h PublisherHealth) Stuck() bool {
-	if h.Publishable == 0 {
+	if h.InGrace || h.Publishable == 0 {
 		return false
 	}
 	return h.LoopStale || h.Silent
+}
+
+// startupGrace is one publish tick plus the configured grace (default 10m).
+func (o *Ops) startupGrace() time.Duration {
+	g := PublisherStartupGrace
+	if o != nil && o.Cfg != nil && o.Cfg.PublisherStartupGrace > 0 {
+		g = o.Cfg.PublisherStartupGrace
+	}
+	return publishTickSlack + g
 }
 
 type healState struct {
@@ -63,15 +88,14 @@ func (o *Ops) publisherHealth(ctx context.Context, st Status, now time.Time) (Pu
 	if err != nil {
 		return h, err
 	}
-	if o.Publisher != nil {
-		lt := o.Publisher.LastTick()
-		h.LoopStale = lt.IsZero() || now.Sub(lt) > LoopStaleAfter
-	}
+	var lastPub time.Time
+	windowOpen := false
 	if ref, ok := NoPostsSince(st.Channels, o.Profiles, now); ok {
-		h.SilentFor = now.Sub(ref)
-		h.Silent = h.SilentFor > StuckAfter
+		lastPub = ref
+		windowOpen = true
 	}
 	if pausedGlobal || st.Paused {
+		o.notePublisherActivity(&h, lastPub, windowOpen, now)
 		return h, nil
 	}
 	for _, c := range st.Channels {
@@ -122,7 +146,59 @@ func (o *Ops) publisherHealth(ctx context.Context, st Status, now time.Time) (Pu
 			}
 		}
 	}
+	o.notePublisherActivity(&h, lastPub, windowOpen, now)
 	return h, nil
+}
+
+// notePublisherActivity sets silence and loop staleness from the later of the
+// last publication, the publisher start, and the last completed tick. Hours
+// before this process was publishing, and hours when a daily cap, a closed
+// window or a pause blocked sending, are not a stuck loop. During startup
+// grace the loop is not judged stuck at all.
+func (o *Ops) notePublisherActivity(h *PublisherHealth, lastPub time.Time, windowOpen bool, now time.Time) {
+	if h.Publishable == 0 && now.After(o.publishingBlockedUntil) {
+		o.publishingBlockedUntil = now
+	}
+	var anchor, lastTick time.Time
+	if o.Publisher != nil {
+		lastTick = o.Publisher.LastTick()
+		anchor = o.Publisher.StartedAt()
+		if anchor.IsZero() {
+			if o.watchFrom.IsZero() {
+				o.watchFrom = now
+			}
+			anchor = o.watchFrom
+		}
+		if now.Sub(anchor) < o.startupGrace() {
+			h.InGrace = true
+		}
+		if !lastTick.IsZero() && now.Sub(lastTick) > LoopStaleAfter {
+			h.LoopStale = true
+		}
+		if lastTick.IsZero() && !h.InGrace {
+			h.LoopStale = true
+		}
+	}
+	if !windowOpen {
+		return
+	}
+	progress := lastPub
+	if anchor.After(progress) {
+		progress = anchor
+	}
+	if lastTick.After(progress) {
+		progress = lastTick
+	}
+	if o.publishingBlockedUntil.After(progress) {
+		progress = o.publishingBlockedUntil
+	}
+	if progress.IsZero() {
+		return
+	}
+	h.SilentFor = now.Sub(progress)
+	if !h.InGrace && h.SilentFor > StuckAfter {
+		h.Silent = true
+	}
 }
 
 // watchPublisher is the self-healing step. When publishable posts are overdue

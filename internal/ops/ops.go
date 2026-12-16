@@ -93,6 +93,13 @@ type Ops struct {
 	Publisher PublisherControl
 
 	heal healState
+	// watchFrom anchors startup grace when the publisher has not recorded
+	// StartedAt yet (the watchdog ran first).
+	watchFrom time.Time
+	// publishingBlockedUntil is the latest moment nothing could legally go out
+	// (daily cap, closed window, pause, or no publishable post). Silence
+	// before that is not a stuck publisher.
+	publishingBlockedUntil time.Time
 }
 
 // Status collects the current status.

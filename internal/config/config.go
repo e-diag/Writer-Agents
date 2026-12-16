@@ -69,9 +69,10 @@ type Config struct {
 	Workers             int
 
 	// Watchdogs.
-	CollectorStaleAfter time.Duration
-	SilenceAlertAfter   time.Duration
-	NoPostsAlertAfter   time.Duration
+	CollectorStaleAfter   time.Duration
+	SilenceAlertAfter     time.Duration
+	NoPostsAlertAfter     time.Duration
+	PublisherStartupGrace time.Duration
 
 	// X (Twitter) source, disabled by default.
 	XEnabled      bool
@@ -143,9 +144,10 @@ func Load() (*Config, error) {
 		MaxChannelsPerStory: envInt("ROUTE_MAX_CHANNELS", 1),
 		Workers:             envInt("WORKERS", 4),
 
-		CollectorStaleAfter: envDuration("COLLECTOR_STALE_AFTER", 10*time.Minute),
-		SilenceAlertAfter:   envDuration("SILENCE_ALERT_AFTER", 24*time.Hour),
-		NoPostsAlertAfter:   envDuration("NO_POSTS_ALERT_AFTER", 90*time.Minute),
+		CollectorStaleAfter:   envDuration("COLLECTOR_STALE_AFTER", 10*time.Minute),
+		SilenceAlertAfter:     envDuration("SILENCE_ALERT_AFTER", 24*time.Hour),
+		NoPostsAlertAfter:     envDuration("NO_POSTS_ALERT_AFTER", 90*time.Minute),
+		PublisherStartupGrace: envDuration("PUBLISHER_STARTUP_GRACE", 10*time.Minute),
 
 		XEnabled:      envBool("X_ENABLED", false),
 		XBearerToken:  env("X_BEARER_TOKEN", ""),

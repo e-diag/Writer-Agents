@@ -47,6 +47,11 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./...
+      # CREATE EXTENSION IF NOT EXISTS races on pg_extension_name_index when
+      # packages migrate in parallel. Install pgvector once first; testdb also
+      # serializes creation with an advisory lock.
+      - name: Create pgvector extension before parallel tests
+        run: go test -count=1 -timeout 5m -run '^TestConcurrentVectorExtension$' ./internal/testdb
       - run: go test -race -count=1 -coverprofile=coverage.out ./...
       - run: go build ./cmd/newsroom
       - name: Migrations up/down/up
