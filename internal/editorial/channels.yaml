@@ -27,7 +27,7 @@ channels:
       - "<b>🇯🇵 Япония подняла ключевую ставку до 1%.</b>\n\nЭто максимум за 31 год.\n\n❤️ это очень плохо\n🗿 перебор\n\neDNews"
       - "<b>📵 В Великобритании запретят соцсети детям до 16 лет.</b>\n\nЗакон вступит в силу весной 2027 года.\n\neDNews"
     window: {start: "08:00", end: "22:00"}
-    max_posts_per_day: 24
+    max_posts_per_day: 36
     min_interval_minutes: 30
     min_importance: 0.35
     min_fit: 0.6
@@ -59,7 +59,7 @@ channels:
       - "<b>🎮 GTA 6: предзаказы откроют 25 июня.</b>\n\nRockstar показала обложку, кошельки в режиме ожидания 🙂\n\neDTech"
       - "<b>📱 App Store записывает тапы, поисковые запросы и скорость набора для рекомендаций.</b>\n\nОтключить сбор данных нельзя.\n\neDTech"
     window: {start: "08:00", end: "22:00"}
-    max_posts_per_day: 14
+    max_posts_per_day: 24
     min_interval_minutes: 35
     min_importance: 0.35
     min_fit: 0.65
@@ -89,7 +89,7 @@ channels:
     examples:
       - "<b>🤖 Claude Code для ПК получил крупное обновление: агент теперь ведёт несколько задач параллельно в одном окне.</b>\n\nТакже добавили встроенный терминал, редактирование файлов и предпросмотр HTML и PDF.\n\neDiag AI"
     window: {start: "08:00", end: "22:00"}
-    max_posts_per_day: 12
+    max_posts_per_day: 20
     min_interval_minutes: 40
     min_importance: 0.35
     min_fit: 0.65
