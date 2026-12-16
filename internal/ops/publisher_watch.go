@@ -28,11 +28,15 @@ const healGrace = 10 * time.Minute
 
 // PublisherHealth is what the watchdog knows about publishing right now.
 type PublisherHealth struct {
-	Overdue     int  // scheduled posts with not_before < now and not expired
-	Publishable int  // of those, the ones whose channel would publish now (window, daily limit, interval, pauses)
-	LoopStale   bool // the publish loop has not completed a tick recently
-	SilentFor   time.Duration
-	Silent      bool // no publication for StuckAfter while a window is open
+	Overdue     int // scheduled posts with not_before < now and not expired
+	Publishable int // of those, the ones whose channel would publish now (window, daily limit, interval, pauses)
+	// Accepting is how many channels are inside the publishing window and still
+	// under MaxPostsPerDay. Zero means a normal post has nowhere to go (daily
+	// caps, pauses or a closed window), so a quiet period is not an incident.
+	Accepting int
+	LoopStale bool // the publish loop has not completed a tick recently
+	SilentFor time.Duration
+	Silent    bool // no publication for StuckAfter while a window is open
 }
 
 // Stuck reports whether posts that could go out now are waiting and nothing
@@ -90,15 +94,21 @@ func (o *Ops) publisherHealth(ctx context.Context, st Status, now time.Time) (Pu
 			WHERE channel_id=$1 AND status='scheduled' AND not_before <= $2 AND expires_at > $2`, c.ID, now).Scan(&due, &dueUrgent); err != nil {
 			return h, err
 		}
-		if due == 0 {
-			continue
-		}
 		clock := editorial.ClockFor(prof)
 		var last *time.Time
 		var today int
 		if err := o.Pool.QueryRow(ctx, `SELECT max(published_at), count(*) FILTER (WHERE published_at >= $2)
 			FROM posts WHERE channel_id=$1 AND status IN ('published','dry_run')`, c.ID, clock.DayStart(now)).Scan(&last, &today); err != nil {
 			return h, err
+		}
+		// A normal post could still be written and sent: the window is open and
+		// the Moscow day has room under MaxPostsPerDay. The interval is not part
+		// of this, the 90 minute silence threshold is longer than any interval.
+		if clock.InWindow(now) && today < prof.MaxPostsPerDay {
+			h.Accepting++
+		}
+		if due == 0 {
+			continue
 		}
 		gate := editorial.Gate{Now: now, PublishedToday: today}
 		if last != nil {
@@ -119,12 +129,14 @@ func (o *Ops) publisherHealth(ctx context.Context, st Status, now time.Time) (Pu
 // and nothing is published, it restarts the publish loop once. It returns
 // alertNow=false while the restart is given time to work, and true when the
 // publisher is still stuck afterwards. When nothing is stuck it reports
-// whether silence is expected (overdue posts exist but every channel is held
-// by its daily limit, interval or pause), in which case no alert is needed.
+// whether silence is expected, in which case no alert is needed: every channel
+// is at its daily cap, paused or outside the window (even with an empty
+// queue), or overdue posts are waiting only on the interval.
 func (o *Ops) watchPublisher(h PublisherHealth, now time.Time) (alertNow bool, expectedSilence bool) {
 	if !h.Stuck() {
 		o.heal = healState{}
-		return false, h.Overdue > 0 && h.Publishable == 0
+		held := h.Overdue > 0 && h.Publishable == 0
+		return false, h.Accepting == 0 || held
 	}
 	if o.heal.attemptedAt.IsZero() {
 		o.heal.attemptedAt = now

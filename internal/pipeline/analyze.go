@@ -72,6 +72,17 @@ func (p *Pipeline) AnalyzeStory(ctx context.Context, job queue.Job) error {
 	a.Importance = math.Min(1, a.Importance+0.05*float64(min(sourceCount-1, 3)))
 
 	dec := editorial.Route(a, p.Profiles, p.Cfg.MaxChannelsPerStory)
+	if dec.Reject == "" {
+		kept, err := p.keepWritable(ctx, in.StoryID, dec.Choices, dec.Urgent, a.Importance)
+		if err != nil {
+			return err
+		}
+		if len(dec.Choices) > 0 && len(kept) == 0 {
+			dec.Reject = "daily cap"
+			p.Log.Info("dropping story: only fitting channel is at its daily cap", "story", in.StoryID)
+		}
+		dec.Choices = kept
+	}
 	sa := StoryAnalysis{Analysis: a, Choices: dec.Choices, Urgent: dec.Urgent, Model: res.Route.Provider + ":" + res.Route.Model}
 	raw, _ := json.Marshal(sa)
 	title := a.Headline

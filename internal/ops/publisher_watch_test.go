@@ -69,6 +69,30 @@ func TestWatchPublisherDailyLimitIsNotStuck(t *testing.T) {
 	assert.Contains(t, overdueNote(h), "22")
 }
 
+func TestWatchPublisherEmptyQueueAtCap(t *testing.T) {
+	fp := &fakePub{}
+	o := &Ops{Publisher: fp, Log: slog.New(slog.DiscardHandler)}
+	now := time.Date(2026, 12, 16, 18, 7, 0, 0, time.UTC)
+	// Drafts are no longer written after the cap, so the queue is empty.
+	h := PublisherHealth{Overdue: 0, Publishable: 0, Accepting: 0, Silent: true, SilentFor: 3 * time.Hour}
+	assert.False(t, h.Stuck())
+	alert, expected := o.watchPublisher(h, now)
+	assert.False(t, alert)
+	assert.True(t, expected)
+	assert.Equal(t, 0, fp.restarts)
+}
+
+func TestWatchPublisherRoomWithoutQueueIsNotExpected(t *testing.T) {
+	o := &Ops{Publisher: &fakePub{}, Log: slog.New(slog.DiscardHandler)}
+	now := time.Date(2026, 12, 16, 18, 0, 0, 0, time.UTC)
+	// A channel is under the cap and inside the window, but the pipeline
+	// produced nothing. Silence is not expected; the time threshold may alert.
+	h := PublisherHealth{Accepting: 1, Silent: true, SilentFor: 2 * time.Hour}
+	alert, expected := o.watchPublisher(h, now)
+	assert.False(t, alert)
+	assert.False(t, expected)
+}
+
 func TestPublisherStalled(t *testing.T) {
 	now := time.Now()
 	o := &Ops{}

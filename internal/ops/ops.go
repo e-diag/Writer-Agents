@@ -300,11 +300,13 @@ func (o *Ops) checkNoPosts(ctx context.Context, st Status, now time.Time) {
 	ref, ok := NoPostsSince(st.Channels, o.Profiles, now)
 	if !ok || now.Sub(ref) <= o.Cfg.NoPostsAlertAfter {
 		// Still alert early when a stuck publisher did not recover after the restart.
-		if !(alertNow && h.SilentFor > StuckAfter) {
+		if !alertNow || h.SilentFor <= StuckAfter {
 			return
 		}
 	}
 	if herr == nil && expected {
+		// Caps, pauses, a closed window, or posts held by the interval.
+		// An empty queue after the daily cap is the normal end of the day.
 		return
 	}
 	if herr == nil && h.Stuck() && !alertNow {
