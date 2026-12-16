@@ -2,6 +2,7 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,7 @@ func TestLoadDefaultsAndValidate(t *testing.T) {
 	assert.False(t, c.IsAdmin(33))
 	assert.Equal(t, int64(11), c.AlertChatID)
 	assert.Equal(t, 3.0, c.DailyBudgetUSD)
+	assert.Equal(t, 10*time.Minute, c.PublisherStartupGrace)
 	assert.False(t, c.ThreadsEnabled)
 	assert.False(t, c.ThreadsAppendLink)
 	assert.Equal(t, "https://graph.threads.net", c.ThreadsAPIBase)

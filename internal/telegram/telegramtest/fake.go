@@ -10,6 +10,14 @@ import (
 	"testing"
 )
 
+// holdGate blocks one API call until release, so a test can cancel the
+// caller while the request is in flight.
+type holdGate struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
 // Call is one recorded API call.
 type Call struct {
 	Method string
@@ -34,6 +42,7 @@ type Server struct {
 	calls    []Call
 	nextID   int64
 	failures map[string]*Failure
+	holds    map[string]*holdGate
 }
 
 // New starts a fake server; it is closed when the test ends.
@@ -43,6 +52,19 @@ func New(t *testing.T) *Server {
 	s.Server = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.Close)
 	return s
+}
+
+// Hold blocks the next call of method until release is called.
+// started is closed when that call is waiting.
+func (s *Server) Hold(method string) (started <-chan struct{}, release func()) {
+	h := &holdGate{started: make(chan struct{}), release: make(chan struct{})}
+	s.mu.Lock()
+	if s.holds == nil {
+		s.holds = map[string]*holdGate{}
+	}
+	s.holds[method] = h
+	s.mu.Unlock()
+	return h.started, func() { h.once.Do(func() { close(h.release) }) }
 }
 
 // Fail registers a failure for method.
@@ -97,6 +119,20 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	s.calls = append(s.calls, call)
+	h := s.holds[method]
+	if h != nil {
+		delete(s.holds, method)
+	}
+	id := s.nextID
+	s.nextID += 10
+	s.mu.Unlock()
+
+	if h != nil {
+		close(h.started)
+		<-h.release
+	}
+
+	s.mu.Lock()
 	f := s.failures[method]
 	if f != nil {
 		if f.Times > 0 {
@@ -106,8 +142,6 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	id := s.nextID
-	s.nextID += 10
 	s.mu.Unlock()
 
 	if f != nil {

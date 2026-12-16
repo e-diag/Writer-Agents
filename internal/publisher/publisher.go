@@ -40,8 +40,23 @@ type Publisher struct {
 	Now      func() time.Time
 
 	lastTick   atomic.Int64 // unix nano of the last completed tick
+	startedAt  atomic.Int64 // unix nano of the first Run, not moved by a restart
 	restarts   atomic.Int64
 	loopCancel atomic.Pointer[context.CancelFunc]
+}
+
+// sendTimeout bounds a Telegram call that is detached from the loop context.
+// A watchdog restart must not abort it, and a hung call must not run forever.
+const sendTimeout = 2 * time.Minute
+
+// statusTimeout bounds the post-status write after a send attempt. It uses a
+// context that survives cancellation of the publish loop, so a restart cannot
+// leave the post in "sending".
+const statusTimeout = 30 * time.Second
+
+// detached is a timeout that ignores cancellation of parent.
+func detached(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
 }
 
 func (p *Publisher) now() time.Time {
@@ -73,7 +88,16 @@ func (p *Publisher) Recover(ctx context.Context) error {
 
 // LastTick returns when the publish loop last completed a tick (zero if never).
 func (p *Publisher) LastTick() time.Time {
-	n := p.lastTick.Load()
+	return unixNanoTime(p.lastTick.Load())
+}
+
+// StartedAt returns when Run first began (zero if the loop has not started).
+// A restart of the loop does not move it.
+func (p *Publisher) StartedAt() time.Time {
+	return unixNanoTime(p.startedAt.Load())
+}
+
+func unixNanoTime(n int64) time.Time {
 	if n == 0 {
 		return time.Time{}
 	}
@@ -84,6 +108,8 @@ func (p *Publisher) LastTick() time.Time {
 func (p *Publisher) Restarts() int64 { return p.restarts.Load() }
 
 // RestartLoop cancels the current publish loop; Run starts a new one.
+// An in-flight Telegram send is not cancelled: it uses its own timeout, and
+// the status write afterwards does not use the loop context.
 func (p *Publisher) RestartLoop() {
 	p.restarts.Add(1)
 	if c := p.loopCancel.Load(); c != nil {
@@ -93,7 +119,9 @@ func (p *Publisher) RestartLoop() {
 
 // Run publishes until ctx is cancelled. The loop can be restarted by RestartLoop.
 func (p *Publisher) Run(ctx context.Context) {
-	p.lastTick.Store(p.now().UnixNano())
+	now := p.now().UnixNano()
+	p.startedAt.CompareAndSwap(0, now)
+	p.lastTick.Store(now)
 	for ctx.Err() == nil {
 		lctx, cancel := context.WithCancel(ctx)
 		p.loopCancel.Store(&cancel)
@@ -201,23 +229,30 @@ func (p *Publisher) tickChannel(ctx context.Context, prof editorial.Profile) err
 	}
 	post.Attempts++
 
+	// The send and the status write must finish even if RestartLoop cancels
+	// the loop context while Telegram is in flight.
+	sctx, cancelSend := detached(ctx, sendTimeout)
+	defer cancelSend()
+	dctx, cancelStatus := detached(ctx, statusTimeout)
+	defer cancelStatus()
+
 	if p.DryRun {
 		p.Log.Info("dry run: post not sent", "post", post.ID, "channel", prof.ID, "text", post.Text, "media", len(post.Media))
-		_, err := p.Pool.Exec(ctx, `UPDATE posts SET status='dry_run', published_at=$2, updated_at=now() WHERE id=$1`, post.ID, p.now())
+		_, err := p.Pool.Exec(dctx, `UPDATE posts SET status='dry_run', published_at=$2, updated_at=now() WHERE id=$1`, post.ID, p.now())
 		return err
 	}
 
-	ids, sendErr := p.send(ctx, prof, post, p.replyTo(ctx, post))
+	ids, sendErr := p.send(sctx, prof, post, p.replyTo(sctx, post))
 	if sendErr == nil {
-		_, err := p.Pool.Exec(ctx, `UPDATE posts SET status='published', telegram_message_ids=$2, published_at=$3, last_error='', updated_at=now() WHERE id=$1`, post.ID, ids, p.now())
+		_, err := p.Pool.Exec(dctx, `UPDATE posts SET status='published', telegram_message_ids=$2, published_at=$3, last_error='', updated_at=now() WHERE id=$1`, post.ID, ids, p.now())
 		if err != nil {
 			// The message is out but we could not record it: never resend.
-			p.Alerts.Raise(ctx, fmt.Sprintf("post-record-%d", post.ID), alerts.Critical, fmt.Sprintf("Пост #%d опубликован в %s, но не записан в базу: %v", post.ID, prof.Chat, err))
+			p.Alerts.Raise(dctx, fmt.Sprintf("post-record-%d", post.ID), alerts.Critical, fmt.Sprintf("Пост #%d опубликован в %s, но не записан в базу: %v", post.ID, prof.Chat, err))
 		}
 		p.Log.Info("published", "post", post.ID, "channel", prof.ID, "messages", ids)
 		return err
 	}
-	return p.handleSendError(ctx, prof, post, sendErr)
+	return p.handleSendError(dctx, prof, post, sendErr)
 }
 
 func (p *Publisher) handleSendError(ctx context.Context, prof editorial.Profile, post duePost, sendErr error) error {
