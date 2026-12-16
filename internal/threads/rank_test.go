@@ -40,8 +40,8 @@ func TestSelectUsesImportanceWhenMetricsAreEmpty(t *testing.T) {
 }
 
 func TestSelectSkipsMirroredStoriesAndCapsTheDay(t *testing.T) {
-	in := make([]Candidate, 0, 10)
-	for i := int64(1); i <= 10; i++ {
+	in := make([]Candidate, 0, 16)
+	for i := int64(1); i <= 16; i++ {
 		in = append(in, Candidate{
 			PostID: i, StoryID: i, ChannelID: ChannelID,
 			Views: int(100 - i), PublishedAt: time.Unix(i, 0),

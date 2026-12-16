@@ -114,7 +114,7 @@ func TestPublishRecordsThreadAndSkipsASecondTime(t *testing.T) {
 		case "/v1.0/user-1/threads":
 			assert.Equal(t, "IMAGE", r.Form.Get("media_type"))
 			assert.Equal(t, "https://cdn.example/a.jpg", r.Form.Get("image_url"))
-			assert.Contains(t, r.Form.Get("text"), "https://t.me/ediagNews/21")
+			assert.NotContains(t, r.Form.Get("text"), "t.me/ediagNews")
 			_, _ = io.WriteString(w, `{"id":"cont-1"}`)
 		case "/v1.0/user-1/threads_publish":
 			assert.Equal(t, "cont-1", r.Form.Get("creation_id"))
@@ -149,7 +149,7 @@ func TestPublishRecordsThreadAndSkipsASecondTime(t *testing.T) {
 	assert.Empty(t, errText)
 	assert.NotContains(t, text, "—")
 	assert.NotContains(t, text, "…")
-	assert.Contains(t, text, "https://t.me/ediagNews/21")
+	assert.NotContains(t, text, "t.me/ediagNews")
 	assert.NotContains(t, text, "Четвёртая")
 
 	require.NoError(t, svc.Publish(ctx, queue.Job{Payload: []byte(`{"post_id":` + itoa(postID) + `}`), Attempts: 1, MaxAttempts: 5}))
@@ -265,6 +265,14 @@ func TestEnsureQueuesOnePlanner(t *testing.T) {
 	var n int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind=$1 AND status='queued'`, KindPlan).Scan(&n))
 	assert.Equal(t, 1, n)
+}
+
+func TestTrailerStaysOffUntilConfigured(t *testing.T) {
+	post := loadedPost{Link: "https://t.me/ediagNews/9"}
+	assert.Empty(t, (&Service{}).trailer(post))
+	on := &Service{AppendLink: true}
+	assert.Equal(t, post.Link, on.trailer(post))
+	assert.Equal(t, ChannelLink, on.trailer(loadedPost{}))
 }
 
 func TestNeedsRefreshWeekly(t *testing.T) {
