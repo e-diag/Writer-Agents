@@ -3,9 +3,9 @@ package threads
 import "time"
 
 const (
-	// MaxPerDay is how many Threads posts we publish in one Moscow day.
-	// Threads allows 250; eight keeps the mirror well under that cap.
-	MaxPerDay = 8
+	// MaxPerDay is one Threads post per hour from 08:00 to 22:00 Moscow.
+	// Threads allows 250; fourteen stays well under that cap.
+	MaxPerDay = 14
 	// MinInterval is the minimum gap between two Threads posts.
 	MinInterval = time.Hour
 	// PollEvery is how often to look for new eDNews posts when none are waiting.
@@ -118,7 +118,7 @@ func (c Clock) TomorrowOpen(t time.Time) time.Time {
 }
 
 // slotStart is when the i-th post of the local day should go out.
-// Eight posts across 08:00-22:00 land on a 105 minute grid.
+// Fourteen posts across 08:00-22:00 land on the hour: 08:00, 09:00, ... 21:00.
 func (c Clock) slotStart(t time.Time, i int) time.Time {
 	lt := t.In(c.loc())
 	day0 := time.Date(lt.Year(), lt.Month(), lt.Day(), c.startHour(), 0, 0, 0, c.loc())

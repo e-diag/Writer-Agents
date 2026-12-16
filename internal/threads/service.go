@@ -34,15 +34,17 @@ type TextModel interface {
 
 // Service mirrors eDNews into Threads through the job queue.
 type Service struct {
-	Pool        *pgxpool.Pool
-	LLM         TextModel
-	Alerts      alerts.Raiser
-	Log         *slog.Logger
-	Client      *Client
-	UserID      string
-	EnvToken    string
-	Enabled     bool
-	DryRun      bool
+	Pool     *pgxpool.Pool
+	LLM      TextModel
+	Alerts   alerts.Raiser
+	Log      *slog.Logger
+	Client   *Client
+	UserID   string
+	EnvToken string
+	Enabled  bool
+	DryRun   bool
+	// AppendLink adds the Telegram post or channel URL. Default is off.
+	AppendLink  bool
 	Clock       Clock
 	Now         func() time.Time
 	ChannelLink string
@@ -74,6 +76,19 @@ func (s *Service) link() string {
 		return s.ChannelLink
 	}
 	return ChannelLink
+}
+
+// trailer is the Telegram URL appended to a Threads post.
+// Empty unless AppendLink is on, so the suffix can be turned back on
+// with THREADS_APPEND_LINK=true.
+func (s *Service) trailer(post loadedPost) string {
+	if s == nil || !s.AppendLink {
+		return ""
+	}
+	if post.Link != "" {
+		return post.Link
+	}
+	return s.link()
 }
 
 // Register wires the mirror into a worker. Handlers no-op when the feature
@@ -250,10 +265,7 @@ func (s *Service) publish(ctx context.Context, postID int64) error {
 		text = row.Text
 		creationID = row.CreationID
 	}
-	link := post.Link
-	if link == "" {
-		link = s.link()
-	}
+	link := s.trailer(post)
 	if text == "" {
 		text, err = s.shorten(ctx, post.Text, link)
 		if err != nil {

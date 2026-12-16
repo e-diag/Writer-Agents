@@ -31,18 +31,19 @@ func TestWindowMoscow(t *testing.T) {
 	assert.Equal(t, open, c.NextOpen(open))
 }
 
-func TestSlotsAre105MinutesApart(t *testing.T) {
+func TestSlotsAreOneHourApart(t *testing.T) {
 	c := testClock()
 	day := msk(2026, 12, 16, 12, 0)
 	prev := c.slotStart(day, 0)
 	assert.Equal(t, msk(2026, 12, 16, 8, 0), prev)
 	for i := 1; i < MaxPerDay; i++ {
 		cur := c.slotStart(day, i)
-		assert.Equal(t, 105*time.Minute, cur.Sub(prev), "slot %d", i)
+		assert.Equal(t, time.Hour, cur.Sub(prev), "slot %d", i)
 		assert.True(t, c.InWindow(cur), cur.String())
 		prev = cur
 	}
-	assert.Equal(t, msk(2026, 12, 16, 20, 15), prev)
+	assert.Equal(t, msk(2026, 12, 16, 21, 0), prev)
+	assert.Equal(t, 14, MaxPerDay)
 }
 
 func TestNextAttemptSpreadsAndKeepsAnHour(t *testing.T) {
@@ -51,7 +52,7 @@ func TestNextAttemptSpreadsAndKeepsAnHour(t *testing.T) {
 	assert.Equal(t, start, c.NextAttempt(start, time.Time{}, 0))
 
 	second := c.NextAttempt(start, start, 1)
-	assert.Equal(t, msk(2026, 12, 16, 9, 45), second)
+	assert.Equal(t, msk(2026, 12, 16, 9, 0), second)
 
 	// A post 20 minutes ago blocks the next one until an hour has passed,
 	// even when the nominal slot is already due.

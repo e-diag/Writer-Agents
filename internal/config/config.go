@@ -87,6 +87,9 @@ type Config struct {
 	ThreadsAccessToken string
 	ThreadsUserID      string
 	ThreadsAPIBase     string
+	// ThreadsAppendLink adds the Telegram post or channel URL at the end of a
+	// Threads post. Off by default.
+	ThreadsAppendLink bool
 }
 
 // Load reads configuration from the environment.
@@ -154,6 +157,7 @@ func Load() (*Config, error) {
 		ThreadsAccessToken: env("THREADS_ACCESS_TOKEN", ""),
 		ThreadsUserID:      env("THREADS_USER_ID", ""),
 		ThreadsAPIBase:     env("THREADS_API_BASE", "https://graph.threads.net"),
+		ThreadsAppendLink:  envBool("THREADS_APPEND_LINK", false),
 	}
 	c.ThreadsEnabled = envBool("THREADS_ENABLED", false) && c.ThreadsAccessToken != "" && c.ThreadsUserID != ""
 	var err error

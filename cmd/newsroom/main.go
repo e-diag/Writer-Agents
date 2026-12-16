@@ -124,6 +124,7 @@ func check() error {
 		"image_generation":       cfg.ImageEnabled && client.ImagesConfigured(),
 		"x_collector":            cfg.XEnabled,
 		"threads_mirror":         cfg.ThreadsEnabled,
+		"threads_append_link":    cfg.ThreadsAppendLink,
 		"daily_budget_usd":       cfg.DailyBudgetUSD,
 		"max_channels_per_story": cfg.MaxChannelsPerStory,
 	}
@@ -254,12 +255,13 @@ func serve(args []string) error {
 	opsSvc := &ops.Ops{Pool: pool, Cfg: cfg, Profiles: profiles, Alerts: alerter, Analytics: analyticsSvc, Log: log}
 	threadsSvc := &threads.Service{
 		Pool: pool, LLM: client, Alerts: alerter, Log: log,
-		Client:   &threads.Client{BaseURL: cfg.ThreadsAPIBase, HTTP: &http.Client{Timeout: 30 * time.Second}},
-		UserID:   cfg.ThreadsUserID,
-		EnvToken: cfg.ThreadsAccessToken,
-		Enabled:  cfg.ThreadsEnabled,
-		DryRun:   cfg.DryRun,
-		Clock:    threads.DefaultClock(),
+		Client:     &threads.Client{BaseURL: cfg.ThreadsAPIBase, HTTP: &http.Client{Timeout: 30 * time.Second}},
+		UserID:     cfg.ThreadsUserID,
+		EnvToken:   cfg.ThreadsAccessToken,
+		Enabled:    cfg.ThreadsEnabled,
+		AppendLink: cfg.ThreadsAppendLink,
+		DryRun:     cfg.DryRun,
+		Clock:      threads.DefaultClock(),
 	}
 	if !cfg.ThreadsEnabled && threadsRequested() {
 		log.Warn("threads mirror stays off: set THREADS_ACCESS_TOKEN and THREADS_USER_ID")
