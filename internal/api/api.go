@@ -113,6 +113,10 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "db unavailable"})
 		return
 	}
+	if s.Ops != nil && s.Ops.PublisherStalled(time.Now()) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "publisher loop stalled", "components": s.Components})
+		return
+	}
 	writeJSON(w, 200, map[string]any{"status": "ready", "components": s.Components})
 }
 

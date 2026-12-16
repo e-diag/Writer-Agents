@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,10 @@ type Publisher struct {
 	MediaDir string
 	Interval time.Duration
 	Now      func() time.Time
+
+	lastTick   atomic.Int64 // unix nano of the last completed tick
+	restarts   atomic.Int64
+	loopCancel atomic.Pointer[context.CancelFunc]
 }
 
 func (p *Publisher) now() time.Time {
@@ -66,8 +71,41 @@ func (p *Publisher) Recover(ctx context.Context) error {
 	return rows.Err()
 }
 
-// Run publishes until ctx is cancelled.
+// LastTick returns when the publish loop last completed a tick (zero if never).
+func (p *Publisher) LastTick() time.Time {
+	n := p.lastTick.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
+}
+
+// Restarts returns how many times the publish loop was restarted by the watchdog.
+func (p *Publisher) Restarts() int64 { return p.restarts.Load() }
+
+// RestartLoop cancels the current publish loop; Run starts a new one.
+func (p *Publisher) RestartLoop() {
+	p.restarts.Add(1)
+	if c := p.loopCancel.Load(); c != nil {
+		(*c)()
+	}
+}
+
+// Run publishes until ctx is cancelled. The loop can be restarted by RestartLoop.
 func (p *Publisher) Run(ctx context.Context) {
+	p.lastTick.Store(p.now().UnixNano())
+	for ctx.Err() == nil {
+		lctx, cancel := context.WithCancel(ctx)
+		p.loopCancel.Store(&cancel)
+		p.runLoop(lctx)
+		cancel()
+		if ctx.Err() == nil {
+			p.Log.Warn("publish loop restarted", "restarts", p.restarts.Load())
+		}
+	}
+}
+
+func (p *Publisher) runLoop(ctx context.Context) {
 	interval := p.Interval
 	if interval <= 0 {
 		interval = 10 * time.Second
@@ -78,6 +116,7 @@ func (p *Publisher) Run(ctx context.Context) {
 		if err := p.Tick(ctx); err != nil && ctx.Err() == nil {
 			p.Log.Error("publisher tick", "err", err)
 		}
+		p.lastTick.Store(p.now().UnixNano())
 		select {
 		case <-ctx.Done():
 			return
