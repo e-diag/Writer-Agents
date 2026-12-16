@@ -38,6 +38,7 @@ import (
 	"github.com/timofey/newsroom/internal/publisher"
 	"github.com/timofey/newsroom/internal/queue"
 	"github.com/timofey/newsroom/internal/telegram"
+	"github.com/timofey/newsroom/internal/threads"
 	"github.com/timofey/newsroom/internal/xsource"
 )
 
@@ -122,12 +123,22 @@ func check() error {
 		"embeddings":             client.EmbeddingsConfigured(),
 		"image_generation":       cfg.ImageEnabled && client.ImagesConfigured(),
 		"x_collector":            cfg.XEnabled,
+		"threads_mirror":         cfg.ThreadsEnabled,
 		"daily_budget_usd":       cfg.DailyBudgetUSD,
 		"max_channels_per_story": cfg.MaxChannelsPerStory,
 	}
 	out, _ := json.MarshalIndent(report, "", "  ")
 	fmt.Println(string(out))
 	return nil
+}
+
+func threadsRequested() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("THREADS_ENABLED"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func channelIDs(ps []editorial.Profile) []string {
@@ -165,6 +176,9 @@ func newLLM(cfg *config.Config, rec llm.Recorder, onStreak func(string, int, err
 			llm.PurposeWrite:    cfg.WriterModels,
 			llm.PurposeVision:   cfg.VisionModels,
 			llm.PurposeInsights: cfg.InsightModels,
+			// Short Threads texts use the classifier list: it is the cheapest
+			// chat model already configured (gpt-6-luna, then the fallback).
+			llm.PurposeThreads: cfg.ClassifierModels,
 		},
 		EmbeddingRoute:  cfg.EmbeddingModel,
 		EmbeddingDims:   cfg.EmbeddingDims,
@@ -238,6 +252,18 @@ func serve(args []string) error {
 	analyticsSvc := &analytics.Service{Pool: pool, LLM: client, Profiles: profiles, Log: log}
 	modSvc := &moderation.Service{Pool: pool, Bot: bot, Cfg: cfg, Profiles: profiles, Log: log}
 	opsSvc := &ops.Ops{Pool: pool, Cfg: cfg, Profiles: profiles, Alerts: alerter, Analytics: analyticsSvc, Log: log}
+	threadsSvc := &threads.Service{
+		Pool: pool, LLM: client, Alerts: alerter, Log: log,
+		Client:   &threads.Client{BaseURL: cfg.ThreadsAPIBase, HTTP: &http.Client{Timeout: 30 * time.Second}},
+		UserID:   cfg.ThreadsUserID,
+		EnvToken: cfg.ThreadsAccessToken,
+		Enabled:  cfg.ThreadsEnabled,
+		DryRun:   cfg.DryRun,
+		Clock:    threads.DefaultClock(),
+	}
+	if !cfg.ThreadsEnabled && threadsRequested() {
+		log.Warn("threads mirror stays off: set THREADS_ACCESS_TOKEN and THREADS_USER_ID")
+	}
 	components := map[string]string{}
 
 	var wg sync.WaitGroup
@@ -260,13 +286,26 @@ func serve(args []string) error {
 		w := queue.NewWorker(pool, host, log)
 		pl.Register(w)
 		w.Handle(analytics.KindWeekly, analyticsSvc.Weekly)
+		threadsSvc.Register(w)
 		w.OnDead = func(ctx context.Context, job queue.Job, err error) {
 			alerter.Raise(ctx, "job-dead-"+job.Kind, alerts.Critical, fmt.Sprintf("Задача %s #%d не выполнилась после %d попыток: %v. Повторить: POST /api/jobs/%d/retry", job.Kind, job.ID, job.Attempts, err, job.ID))
 		}
-		if client.Configured(llm.PurposeClassify) && client.Configured(llm.PurposeWrite) {
+		workerOn := (client.Configured(llm.PurposeClassify) && client.Configured(llm.PurposeWrite)) || cfg.ThreadsEnabled
+		if workerOn {
 			start("worker", func() { w.Run(ctx, cfg.Workers) })
 		} else {
 			components["worker"] = "waiting for LLM keys"
+		}
+		if cfg.ThreadsEnabled {
+			if err := threadsSvc.Ensure(ctx); err != nil {
+				return fmt.Errorf("threads: %w", err)
+			}
+			opsSvc.EnsureHooks = append(opsSvc.EnsureHooks, func(ctx context.Context) {
+				if err := threadsSvc.Ensure(ctx); err != nil {
+					log.Error("threads ensure", "err", err)
+				}
+			})
+			components["threads"] = "enabled"
 		}
 	}
 	if roles["publisher"] {

@@ -121,6 +121,8 @@ api -X POST localhost:8080/api/posts/<id>/deletion-request \
 | `post-unknown-<id>` | сбой во время отправки | проверить канал: если поста нет, `api -X POST localhost:8080/api/posts/<id>/requeue` |
 | `publish-failed-<канал>` | пост не ушёл после 5 попыток | смотреть `last_error` поста |
 | `llm-budget` | исчерпан дневной лимит на модели, не чаще одного сообщения в сутки UTC | ждать следующих суток или поднять `LLM_DAILY_BUDGET_USD` (только с согласия владельца) |
+| `threads-publish-<id>` | короткий пост eDNews не ушёл в Threads после повторов | смотреть `error` в `threads_posts`, канал eDNews при этом не трогать |
+| `threads-token-refresh` | не обновился токен Threads | проверить токен в `threads_tokens` и `THREADS_ACCESS_TOKEN`, значение токена никуда не копировать |
 | `llm-errors`, `llm-provider-*` | модели не отвечают | проверить ключ и баланс у провайдера, порядок резервных моделей |
 | `job-dead-*` | задача упала после всех попыток | `api 'localhost:8080/api/jobs?status=dead'`, после исправления `api -X POST localhost:8080/api/jobs/<id>/retry` |
 | `queue-backlog` | очередь не разбирается | `dc logs newsroom`, `readyz` |

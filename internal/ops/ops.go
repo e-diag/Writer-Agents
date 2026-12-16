@@ -87,6 +87,8 @@ type Ops struct {
 	Alerts    alerts.Raiser
 	Analytics *analytics.Service
 	Log       *slog.Logger
+	// EnsureHooks run at the end of every watchdog pass (scheduled jobs).
+	EnsureHooks []func(context.Context)
 }
 
 // Status collects the current status.
@@ -247,6 +249,9 @@ func (o *Ops) Check(ctx context.Context) {
 		if err := o.Analytics.MaybeEnqueueWeekly(ctx, time.Now(), loc); err != nil {
 			o.Log.Error("enqueue weekly insights", "err", err)
 		}
+	}
+	for _, hook := range o.EnsureHooks {
+		hook(ctx)
 	}
 }
 

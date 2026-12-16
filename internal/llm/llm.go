@@ -134,6 +134,9 @@ const (
 	PurposeWrite    = "write"
 	PurposeVision   = "vision"
 	PurposeInsights = "insights"
+	// PurposeThreads shortens an eDNews post. It uses the classifier route,
+	// the cheapest chat model already configured.
+	PurposeThreads = "threads"
 )
 
 // New builds a client. Routes whose provider has no API key are skipped.
