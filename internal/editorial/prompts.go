@@ -189,11 +189,11 @@ func DuplicateUserPrompt(newText string, candidates []string) string {
 
 // WatermarkPrompt asks a vision model to check a photo.
 const WatermarkPrompt = `Посмотри на изображение из новостного поста. Есть ли на нём водяной знак, логотип или подпись другого Telegram-канала, СМИ или сайта, @username, URL, рекламная плашка? Логотип компании, о которой новость (например, на самом продукте), водяным знаком не считается.
-Ответь только JSON: {"has_watermark": bool, "watermark_text": string, "is_ad_banner": bool, "description": string}. description: что изображено, одно предложение по-английски, без упоминания водяных знаков.`
+Ответь только JSON: {"has_watermark": bool, "watermark_text": string, "is_ad_banner": bool, "description": string}. description: нейтральная безопасная редакционная сцена, одно предложение по-английски, без имён реальных людей, несовершеннолетних, насилия, оружия и водяных знаков.`
 
 // ImagePrompt builds a prompt for a replacement illustration.
 func ImagePrompt(headline, description string) string {
-	return fmt.Sprintf("Editorial news illustration, photorealistic, no text, no letters, no numbers, no charts, no screens, no logos, no watermarks. Topic: %s. Scene: %s", headline, description)
+	return fmt.Sprintf("Clean, neutral editorial illustration. Avoid recognizable real individuals, minors, violence, weapons, and sensitive depictions. No text, no letters, no numbers, no charts, no screens, no logos, no watermarks. Topic: %s. Scene: %s", headline, description)
 }
 
 // InsightsSystemPrompt asks for weekly conclusions for the operating agent.
