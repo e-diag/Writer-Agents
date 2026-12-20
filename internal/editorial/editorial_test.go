@@ -48,6 +48,9 @@ func TestDefaultProfiles(t *testing.T) {
 	assert.Equal(t, 36, byID(ps, "ednews").MaxPostsPerDay)
 	assert.Equal(t, 24, byID(ps, "edtech").MaxPostsPerDay)
 	assert.Equal(t, 20, byID(ps, "edai").MaxPostsPerDay)
+	assert.Equal(t, 0.35, byID(ps, "ednews").MinImportance)
+	assert.Equal(t, 0.45, byID(ps, "edtech").MinImportance)
+	assert.Equal(t, 0.35, byID(ps, "edai").MinImportance)
 	assert.Equal(t, 30*time.Minute, byID(ps, "ednews").MinInterval())
 	assert.Equal(t, 35*time.Minute, byID(ps, "edtech").MinInterval())
 	assert.Equal(t, 40*time.Minute, byID(ps, "edai").MinInterval())
@@ -173,6 +176,18 @@ func TestRouteTopicSplit(t *testing.T) {
 	gadget.Channels = map[string]ChannelFit{"ednews": {Fit: 0.95}, "edai": {Fit: 0.7}, "edtech": {Fit: 0.5}}
 	assert.Equal(t, "no matching channel", Route(gadget, ps, 2).Reject, "tech does not fall through to eDNews when eDTech fit is too low")
 
+	filler := analysis()
+	filler.Topic, filler.TopicConfidence = TopicTech, 0.93
+	filler.Importance = 0.40
+	filler.Channels = map[string]ChannelFit{"edtech": {Fit: 0.95, Angle: "для читателя"}}
+	assert.Equal(t, "no matching channel", Route(filler, ps, 2).Reject, "eDTech drops stories below min_importance 0.45")
+
+	keep := filler
+	keep.Importance = 0.45
+	d = Route(keep, ps, 2)
+	require.Len(t, d.Choices, 1)
+	assert.Equal(t, "edtech", d.Choices[0].ChannelID)
+
 	crypto := analysis()
 	crypto.Topic, crypto.TopicConfidence = TopicOther, 0.86
 	crypto.Channels = map[string]ChannelFit{"edai": {Fit: 0.75}, "ednews": {Fit: 0.7}}
@@ -287,7 +302,18 @@ func TestPrompts(t *testing.T) {
 	news := byID(ps, "ednews")
 	assert.Contains(t, news.Topics, "блогеры")
 	assert.Contains(t, strings.ToLower(news.Topics), "искусственный интеллект")
-	assert.Contains(t, byID(ps, "edtech").Style, "<b>")
+	assert.Contains(t, strings.ToLower(news.Topics), "опрос")
+	assert.Contains(t, news.Style, "❤️")
+	assert.Contains(t, news.Style, "🗿")
+	assert.Contains(t, strings.ToLower(news.Style), "трагед")
+	tech := byID(ps, "edtech")
+	assert.Contains(t, tech.Style, "<b>")
+	assert.Contains(t, strings.ToLower(tech.Topics), "практичн")
+	assert.Contains(t, strings.ToLower(tech.Topics), "моды")
+	assert.Contains(t, strings.ToLower(tech.Topics), "аномал")
+	ai := byID(ps, "edai")
+	assert.Contains(t, strings.ToLower(ai.Style), "бенчмарк")
+	assert.Contains(t, strings.ToLower(ai.Style), "опечатк")
 	assert.Contains(t, news.Style, "<b>")
 	assert.Contains(t, news.Examples[0], "<b>")
 
@@ -302,7 +328,15 @@ func TestPrompts(t *testing.T) {
 	assert.NotContains(t, u, "другого нашего канала")
 
 	assert.Contains(t, DuplicateUserPrompt("новость", []string{"кандидат"}), "кандидат")
-	assert.NotEmpty(t, ImagePrompt("Заголовок", "описание"))
+	img := ImagePrompt("Заголовок", "описание")
+	assert.NotEmpty(t, img)
+	assert.NotContains(t, strings.ToLower(img), "photorealistic")
+	assert.Contains(t, strings.ToLower(img), "editorial illustration")
+	assert.Contains(t, strings.ToLower(img), "recognizable real individuals")
+	assert.Contains(t, strings.ToLower(img), "no text")
+	assert.Contains(t, strings.ToLower(img), "no watermarks")
+	assert.Contains(t, WatermarkPrompt, "нейтральная безопасная редакционная сцена")
+	assert.Contains(t, WatermarkPrompt, "без имён реальных людей")
 }
 
 func withoutDashRule(s string) string {
