@@ -90,12 +90,37 @@ type Config struct {
 	ThreadsAPIBase     string
 	// ThreadsAppendLink adds the Telegram post or channel URL at the end of a
 	// Threads post. Off by default.
-	ThreadsAppendLink bool
+	ThreadsAppendLink       bool
+	StrayEnabled            bool
+	StrayXClientID          string
+	StrayXClientSecret      string
+	StrayXUserID            string
+	StrayXTokensPath        string
+	StrayThreadsAccessToken string
+	StrayThreadsUserID      string
+	StrayKnowledgePath      string
+	StrayJokersDir          string
+	StrayModel              string
+	StrayPlanHour           int
 }
+
+const StrayAstra = "openrouter:openai/gpt-6.3-astra"
 
 // Load reads configuration from the environment.
 func Load() (*Config, error) {
 	c := &Config{
+		StrayEnabled:            envBool("STRAY_ENABLED", false),
+		StrayXClientID:          env("STRAY_X_CLIENT_ID", ""),
+		StrayXClientSecret:      env("STRAY_X_CLIENT_SECRET", ""),
+		StrayXUserID:            env("STRAY_X_USER_ID", "2134918301386162176"),
+		StrayXTokensPath:        env("STRAY_X_TOKENS_PATH", "/data/media/stray-clash/x_oauth_tokens.json"),
+		StrayThreadsAccessToken: env("STRAY_THREADS_ACCESS_TOKEN", ""),
+		StrayThreadsUserID:      env("STRAY_THREADS_USER_ID", "30250444427894571"),
+		StrayKnowledgePath:      env("STRAY_KNOWLEDGE_PATH", "/data/media/stray-clash/knowledge/GUIDE_KNOWLEDGE.md"),
+		StrayJokersDir:          env("STRAY_JOKERS_DIR", "/data/media/stray-clash/jokers"),
+		StrayModel:              env("STRAY_MODEL", StrayAstra),
+		StrayPlanHour:           envInt("STRAY_PLAN_HOUR", 20),
+
 		DatabaseURL:  env("DATABASE_URL", env("POSTGRES_DSN", "")),
 		HTTPAddr:     env("HTTP_ADDR", ":8080"),
 		LogLevel:     env("LOG_LEVEL", "info"),
@@ -176,6 +201,9 @@ func Load() (*Config, error) {
 
 // Validate checks invariants that would otherwise fail late.
 func (c *Config) Validate() error {
+	if c.StrayEnabled && (c.StrayModel != StrayAstra || c.StrayPlanHour < 0 || c.StrayPlanHour > 23) {
+		return fmt.Errorf("enabling Stray Clash requires Astra 6.3 and a plan hour from 0 to 23")
+	}
 	if c.DatabaseURL == "" {
 		return fmt.Errorf("DATABASE_URL is required")
 	}

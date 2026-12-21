@@ -44,28 +44,13 @@ func TestDefaultProfiles(t *testing.T) {
 	assert.Contains(t, strings.ToLower(byID(ps, "ednews").Topics), "политик", "politics is allowed in eDNews")
 	assert.Equal(t, "https://t.me/ediagNews/42", byID(ps, "ednews").PostLink(42))
 
-	// Daily caps and minimal intervals. Intervals stay put when the caps change.
+	// Daily caps and minimum importance.
 	assert.Equal(t, 36, byID(ps, "ednews").MaxPostsPerDay)
 	assert.Equal(t, 24, byID(ps, "edtech").MaxPostsPerDay)
 	assert.Equal(t, 20, byID(ps, "edai").MaxPostsPerDay)
 	assert.Equal(t, 0.35, byID(ps, "ednews").MinImportance)
 	assert.Equal(t, 0.45, byID(ps, "edtech").MinImportance)
 	assert.Equal(t, 0.35, byID(ps, "edai").MinImportance)
-	assert.Equal(t, 30*time.Minute, byID(ps, "ednews").MinInterval())
-	assert.Equal(t, 35*time.Minute, byID(ps, "edtech").MinInterval())
-	assert.Equal(t, 40*time.Minute, byID(ps, "edai").MinInterval())
-
-	// eDNews: a regular post 25 min after the previous one waits, after 30 min it may go.
-	news := byID(ps, "ednews")
-	noon := msk(t, 12, 0)
-	ok, why := Gate{Now: noon, LastPublished: noon.Add(-25 * time.Minute)}.Allows(news, false)
-	assert.False(t, ok)
-	assert.Equal(t, "min interval", why)
-	ok, _ = Gate{Now: noon, LastPublished: noon.Add(-30 * time.Minute)}.Allows(news, false)
-	assert.True(t, ok)
-	// Urgent posts skip the regular interval (only the 5 min urgent gap applies).
-	ok, _ = Gate{Now: noon, LastPublished: noon.Add(-10 * time.Minute)}.Allows(news, true)
-	assert.True(t, ok)
 }
 
 func TestParseProfilesValidation(t *testing.T) {
@@ -347,4 +332,25 @@ func withoutDashRule(s string) string {
 		}
 	}
 	return strings.Join(keep, "\n")
+}
+
+func TestHourlyGate(t *testing.T) {
+	now := msk(t, 12, 0)
+	for _, p := range defaults(t) {
+		t.Run(p.ID, func(t *testing.T) {
+			require.Equal(t, time.Hour, p.MinInterval())
+			for _, tc := range []struct {
+				gap    time.Duration
+				urgent bool
+				score  float64
+				want   bool
+			}{
+				{time.Hour - time.Second, false, 1, false}, {time.Hour, false, 1, true}, {MinUrgentGap, true, p.UrgentMinImportance - .01, false}, {MinUrgentGap, true, p.UrgentMinImportance, true}, {MinUrgentGap - time.Second, true, 1, false},
+			} {
+				_, bypass := Plan(p, now, tc.score, tc.urgent)
+				ok, _ := Gate{Now: now, LastPublished: now.Add(-tc.gap)}.Allows(p, bypass)
+				assert.Equal(t, tc.want, ok, "%+v", tc)
+			}
+		})
+	}
 }

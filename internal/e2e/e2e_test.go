@@ -324,17 +324,17 @@ func TestEndToEnd(t *testing.T) {
 	assert.Contains(t, duma.media, "generated", "story without usable media gets a generated illustration")
 
 	// Publishing at 12:00 MSK: one post per channel per tick.
-	// A regular eDNews post waits out the 30 minute minimum interval.
+	// A regular eDNews post waits out the 60 minute minimum interval.
 	// The Duma post has no source photo, so it goes out with the generated illustration.
 	pub := e.publisher()
 	require.NoError(t, pub.Tick(ctx))
 	assert.Len(t, e.tg.Calls("sendPhoto"), 2, "both iPhone versions go out with the generated photo")
 	require.NoError(t, pub.Tick(ctx))
 	assert.Len(t, e.tg.Calls("sendPhoto"), 2, "eDNews waits for its min interval")
-	e.now = e.now.Add(25 * time.Minute)
+	e.now = e.now.Add(59 * time.Minute)
 	require.NoError(t, pub.Tick(ctx))
-	assert.Len(t, e.tg.Calls("sendPhoto"), 2, "25 minutes is still inside the 30 minute eDNews interval")
-	e.now = e.now.Add(5 * time.Minute)
+	assert.Len(t, e.tg.Calls("sendPhoto"), 2, "59 minutes is still inside the 60 minute eDNews interval")
+	e.now = e.now.Add(time.Minute)
 	require.NoError(t, pub.Tick(ctx))
 	photos := e.tg.Calls("sendPhoto")
 	require.Len(t, photos, 3)
@@ -513,4 +513,29 @@ func TestSyncFollowsFolder(t *testing.T) {
 	res, err = e.ingest.Ingest(ctx, ingest.Signal{Source: src("-1", "a"), MessageID: "2", Text: "канал вернули в папку и он снова источник"})
 	require.NoError(t, err)
 	assert.True(t, res.Accepted)
+}
+
+func TestPublisherBreakingCooldown(t *testing.T) {
+	e := setup(t)
+	pub := e.publisher()
+	ctx := t.Context()
+	for _, p := range e.profiles {
+		first := insertPost(t, e, p.ID, false, 1)
+		require.NoError(t, pub.Tick(ctx))
+		require.Equal(t, "published", postStatus(t, e, first))
+		low := insertPost(t, e, p.ID, true, p.UrgentMinImportance-.01)
+		breaking := insertPost(t, e, p.ID, true, p.UrgentMinImportance)
+		e.now = e.now.Add(editorial.MinUrgentGap - time.Second)
+		require.NoError(t, pub.Tick(ctx))
+		require.Equal(t, "scheduled", postStatus(t, e, breaking))
+		e.now = e.now.Add(time.Second)
+		require.NoError(t, pub.Tick(ctx))
+		require.Equal(t, "published", postStatus(t, e, breaking))
+		e.now = e.now.Add(time.Hour - time.Second)
+		require.NoError(t, pub.Tick(ctx))
+		require.Equal(t, "scheduled", postStatus(t, e, low))
+		e.now = e.now.Add(time.Second)
+		require.NoError(t, pub.Tick(ctx))
+		require.Equal(t, "published", postStatus(t, e, low))
+	}
 }

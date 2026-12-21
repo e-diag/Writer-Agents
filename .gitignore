@@ -40,3 +40,4 @@ coverage.html
 *.session-journal
 session/
 media/
+x_oauth_tokens.json

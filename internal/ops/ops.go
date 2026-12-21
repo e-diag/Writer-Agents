@@ -420,8 +420,10 @@ func (o *Ops) cleanupMedia(ctx context.Context, keep time.Duration) {
 		o.Log.Warn("media cleanup skipped: MEDIA_DIR must be an absolute directory", "dir", o.Cfg.MediaDir)
 		return
 	}
-	inUse := map[string]bool{}
+	// Stray credentials and reference material share the persistent media volume.
+	inUse := map[string]bool{filepath.Clean(o.Cfg.StrayXTokensPath): true, filepath.Clean(o.Cfg.StrayKnowledgePath): true}
 	rows, err := o.Pool.Query(ctx, `SELECT m->>'path' FROM posts, jsonb_array_elements(CASE WHEN jsonb_typeof(media) = 'array' THEN media ELSE '[]'::jsonb END) m WHERE status IN ('scheduled','sending')
+		UNION SELECT media_path FROM stray_posts WHERE status IN ('pending_approval','approved')
 		UNION SELECT path FROM story_media sm JOIN stories s ON s.id=sm.story_id WHERE s.status IN ('collecting','routed') AND s.updated_at > now()-interval '1 day'`)
 	if err != nil {
 		o.Log.Error("media in use", "err", err)
@@ -437,6 +439,9 @@ func (o *Ops) cleanupMedia(ctx context.Context, keep time.Duration) {
 	cutoff := time.Now().Add(-keep)
 	removed := 0
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() && path == filepath.Clean(o.Cfg.StrayJokersDir) {
+			return filepath.SkipDir
+		}
 		if err != nil || d.IsDir() {
 			return nil
 		}
