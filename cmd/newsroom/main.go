@@ -37,6 +37,7 @@ import (
 	"github.com/timofey/newsroom/internal/pipeline"
 	"github.com/timofey/newsroom/internal/publisher"
 	"github.com/timofey/newsroom/internal/queue"
+	"github.com/timofey/newsroom/internal/strayclash"
 	"github.com/timofey/newsroom/internal/telegram"
 	"github.com/timofey/newsroom/internal/threads"
 	"github.com/timofey/newsroom/internal/xsource"
@@ -51,6 +52,8 @@ func main() {
 	}
 	var err error
 	switch os.Args[1] {
+	case "stray-plan", "stray-verify":
+		err = strayCommand(os.Args[1], os.Args[2:])
 	case "serve":
 		err = serve(os.Args[2:])
 	case "migrate":
@@ -72,7 +75,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: newsroom serve [-roles ...] | migrate up|status|down | check | dedup-audit [-since 24h] [-min 0.5] [-llm] | version")
+	fmt.Fprintln(os.Stderr, "usage: newsroom serve [-roles ...] | migrate up|status|down | check | dedup-audit [-since 24h] [-min 0.5] [-llm] | stray-verify | stray-plan [--date YYYY-MM-DD] | version")
 }
 
 func newLogger(level string) *slog.Logger {
@@ -180,6 +183,7 @@ func newLLM(cfg *config.Config, rec llm.Recorder, onStreak func(string, int, err
 			// Short Threads texts use the classifier list: it is the cheapest
 			// chat model already configured (gpt-6-luna, then the fallback).
 			llm.PurposeThreads: cfg.ClassifierModels,
+			"stray":            {config.StrayAstra},
 		},
 		EmbeddingRoute:  cfg.EmbeddingModel,
 		EmbeddingDims:   cfg.EmbeddingDims,
@@ -329,9 +333,23 @@ func serve(args []string) error {
 			start("publisher", func() { pub.Run(ctx) })
 		}
 	}
+	var stray *strayclash.Service
+	if cfg.StrayEnabled && (roles["bot"] || roles["publisher"]) {
+		stray, err = strayclash.New(cfg, pool, bot, client)
+		if err != nil {
+			return err
+		}
+		if roles["bot"] {
+			start("stray-planner", func() { stray.RunPlanner(ctx) })
+		}
+		if roles["publisher"] && cfg.PublishEnabled && !cfg.DryRun {
+			start("stray-publisher", func() { stray.RunPublisher(ctx) })
+		}
+	}
 	if roles["bot"] && bot != nil {
 		ab := &moderation.AdminBot{
-			Svc: modSvc,
+			Svc:   modSvc,
+			Stray: stray,
 			Status: func(ctx context.Context) string {
 				st, err := opsSvc.Status(ctx)
 				if err != nil {
@@ -454,4 +472,57 @@ func dedupAudit(args []string) error {
 	}
 	fmt.Printf("pairs: %d (thresholds: low %.2f, high %.2f)\n", len(pairs), cfg.RepeatLow, cfg.RepeatHigh)
 	return nil
+}
+
+func strayCommand(command string, args []string) error {
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
+	date := fs.String("date", "", "local plan date YYYY-MM-DD")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	if command == "stray-verify" {
+		x, th := strayclash.Clients(cfg)
+		var failed bool
+		for _, client := range []struct {
+			name   string
+			verify func(context.Context) (strayclash.Account, error)
+		}{{"X", x.VerifyMe}, {"Threads", th.VerifyMe}} {
+			a, err := client.verify(ctx)
+			if err != nil {
+				failed = true
+				fmt.Println(client.name, "verification failed")
+				continue
+			}
+			fmt.Printf("%s @%s (%s) OK\n", client.name, a.Username, a.ID)
+		}
+		if failed {
+			return fmt.Errorf("stray verification failed")
+		}
+		return nil
+	}
+	if cfg.BotToken == "" {
+		return fmt.Errorf("missing Telegram bot")
+	}
+	pool, err := db.OpenWithRetry(ctx, cfg.DatabaseURL, time.Minute)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	model, err := newLLM(cfg, &ops.UsageRecorder{Pool: pool, Log: newLogger(cfg.LogLevel)}, nil)
+	if err != nil {
+		return err
+	}
+	svc, err := strayclash.New(cfg, pool, telegram.New(cfg.BotToken, cfg.BotAPIBase), model)
+	if err != nil {
+		return err
+	}
+	if *date == "" {
+		*date = svc.Tomorrow()
+	}
+	return svc.Plan(ctx, *date)
 }

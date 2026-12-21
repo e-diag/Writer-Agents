@@ -8,7 +8,7 @@ ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/newsroom ./cmd/newsroom
 
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates tzdata wget \
+RUN apk add --no-cache ca-certificates tzdata wget librsvg font-dejavu \
  && adduser -D -u 10001 newsroom \
  && mkdir -p /data/media && chown -R newsroom /data
 COPY --from=build /out/newsroom /usr/local/bin/newsroom

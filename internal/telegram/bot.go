@@ -137,7 +137,8 @@ type Keyboard struct {
 // of an earlier post in the same chat. allow_sending_without_reply is always
 // set, so a missing original becomes an ordinary post.
 type SendOpts struct {
-	ReplyTo int64
+	Keyboard *Keyboard
+	ReplyTo  int64
 }
 
 func replyParameters(messageID int64) map[string]any {
@@ -199,6 +200,10 @@ func (b *Bot) SendMedia(ctx context.Context, chat string, m Media, caption strin
 		return Message{}, fmt.Errorf("unsupported media kind %q", m.Kind)
 	}
 	fields := map[string]string{"chat_id": chat, "caption": caption, "parse_mode": "HTML"}
+	if kb := firstOpts(opts).Keyboard; kb != nil {
+		raw, _ := json.Marshal(kb)
+		fields["reply_markup"] = string(raw)
+	}
 	if m.Kind == "video" {
 		fields["supports_streaming"] = "true"
 	}
@@ -300,9 +305,10 @@ func (b *Bot) DeleteMessage(ctx context.Context, chat string, messageID int64) e
 type Update struct {
 	UpdateID int64 `json:"update_id"`
 	Message  *struct {
-		MessageID int64  `json:"message_id"`
-		Text      string `json:"text"`
-		From      *User  `json:"from"`
+		ReplyTo   *Message `json:"reply_to_message"`
+		MessageID int64    `json:"message_id"`
+		Text      string   `json:"text"`
+		From      *User    `json:"from"`
 		Chat      struct {
 			ID int64 `json:"id"`
 		} `json:"chat"`

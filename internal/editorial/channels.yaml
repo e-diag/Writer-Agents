@@ -28,7 +28,7 @@ channels:
       - "<b>📵 В Великобритании запретят соцсети детям до 16 лет.</b>\n\nЗакон вступит в силу весной 2027 года.\n\neDNews"
     window: {start: "08:00", end: "22:00"}
     max_posts_per_day: 36
-    min_interval_minutes: 30
+    min_interval_minutes: 60
     min_importance: 0.35
     min_fit: 0.6
     urgent_min_importance: 0.8
@@ -63,7 +63,7 @@ channels:
       - "<b>📱 App Store записывает тапы, поисковые запросы и скорость набора для рекомендаций.</b>\n\nОтключить сбор данных нельзя.\n\neDTech"
     window: {start: "08:00", end: "22:00"}
     max_posts_per_day: 24
-    min_interval_minutes: 35
+    min_interval_minutes: 60
     min_importance: 0.45
     min_fit: 0.65
     urgent_min_importance: 0.9
@@ -95,7 +95,7 @@ channels:
       - "<b>🤖 Claude Code для ПК получил крупное обновление: агент теперь ведёт несколько задач параллельно в одном окне.</b>\n\nТакже добавили встроенный терминал, редактирование файлов и предпросмотр HTML и PDF.\n\neDiag AI"
     window: {start: "08:00", end: "22:00"}
     max_posts_per_day: 20
-    min_interval_minutes: 40
+    min_interval_minutes: 60
     min_importance: 0.35
     min_fit: 0.65
     urgent_min_importance: 0.9

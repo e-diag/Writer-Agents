@@ -208,9 +208,9 @@ func (p *Publisher) tickChannel(ctx context.Context, prof editorial.Profile) err
 	var post duePost
 	var mediaRaw []byte
 	err = p.Pool.QueryRow(ctx, `
-		SELECT id, text, media, urgent, attempts, update_of FROM posts
+		SELECT id, text, media, (urgent AND importance >= $3) AS bypass, attempts, update_of FROM posts
 		WHERE channel_id=$1 AND status='scheduled' AND not_before <= $2 AND expires_at > $2
-		ORDER BY urgent DESC, importance DESC, created_at ASC LIMIT 1`, prof.ID, now).
+		ORDER BY bypass DESC, importance DESC, created_at ASC LIMIT 1`, prof.ID, now, prof.UrgentMinImportance).
 		Scan(&post.ID, &post.Text, &mediaRaw, &post.Urgent, &post.Attempts, &post.UpdateOf)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

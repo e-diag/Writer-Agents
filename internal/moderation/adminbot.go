@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/timofey/newsroom/internal/strayclash"
 	"github.com/timofey/newsroom/internal/telegram"
 )
 
@@ -20,6 +21,7 @@ type PauseFunc func(ctx context.Context, channelID string, paused bool) error
 // AdminBot long-polls the bot for button presses and admin commands.
 type AdminBot struct {
 	Svc    *Service
+	Stray  *strayclash.Service
 	Status StatusFunc
 	Pause  PauseFunc
 }
@@ -49,6 +51,11 @@ func (a *AdminBot) Run(ctx context.Context) {
 func (a *AdminBot) handle(ctx context.Context, u telegram.Update) {
 	bot := a.Svc.Bot
 	if cq := u.CallbackQuery; cq != nil {
+		if a.Stray != nil && strings.HasPrefix(cq.Data, "stray:") && cq.Message != nil {
+			result := a.Stray.Callback(ctx, cq.From.ID, cq.Message.Chat.ID, cq.Message.MessageID, cq.Data)
+			_ = bot.AnswerCallback(ctx, cq.ID, result)
+			return
+		}
 		parts := strings.Split(cq.Data, ":")
 		if len(parts) != 3 || parts[0] != "del" {
 			_ = bot.AnswerCallback(ctx, cq.ID, "")
@@ -67,6 +74,12 @@ func (a *AdminBot) handle(ctx context.Context, u telegram.Update) {
 		return
 	}
 	m := u.Message
+	if a.Stray != nil && m != nil && m.From != nil && m.ReplyTo != nil && m.Text != "" && !strings.HasPrefix(m.Text, "/") {
+		if result := a.Stray.Reply(ctx, m.From.ID, m.Chat.ID, m.ReplyTo.MessageID, m.Text); result != "" {
+			_, _ = bot.SendPlain(ctx, strconv.FormatInt(m.Chat.ID, 10), result)
+		}
+		return
+	}
 	if m == nil || m.From == nil || !strings.HasPrefix(m.Text, "/") {
 		return
 	}
@@ -87,6 +100,28 @@ func (a *AdminBot) handle(ctx context.Context, u telegram.Update) {
 		arg = fields[1]
 	}
 	switch cmd {
+	case "/plan_stray", "/stray_status":
+		if a.Stray == nil || m.Chat.ID != a.Svc.Cfg.AlertChatID {
+			return
+		}
+		if cmd == "/stray_status" {
+			_, _ = bot.SendPlain(ctx, chat, a.Stray.Status(ctx))
+			return
+		}
+		if arg == "" {
+			arg = a.Stray.Tomorrow()
+		}
+		if _, err := time.Parse(time.DateOnly, arg); err != nil {
+			_, _ = bot.SendPlain(ctx, chat, "Формат даты YYYY-MM-DD")
+			return
+		}
+		go func() {
+			result := "План готов " + arg
+			if err := a.Stray.Plan(ctx, arg); err != nil {
+				result = "Не удалось подготовить план"
+			}
+			_, _ = bot.SendPlain(ctx, chat, result)
+		}()
 	case "/status":
 		_, _ = bot.SendPlain(ctx, chat, a.Status(ctx))
 	case "/pause", "/resume":
