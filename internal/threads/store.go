@@ -17,9 +17,13 @@ import (
 	"github.com/timofey/newsroom/internal/queue"
 )
 
-const shortenSystem = `Сожми новость в 2 или 3 короткие строки для Threads.
+var errSkip = errors.New("threads: skip")
+
+const shortenSystem = `Сожми новость в 1 или 2 очень короткие строки для Threads, примерно 80-140 символов.
+Если исходник про смерть, гибель, некролог, убийство, самоубийство, похороны или трагедию, ответь только {"text":"SKIP"}.
+Первая строка цепляет узнаваемым именем или конкретной ставкой. Вторая, если нужна, даёт развязку. Пример: «Путин заявил о безработице в России.» / «По его словам, её практически нет.»
 Только факты из текста. Простой русский, без канцелярита и без оборотов «важно отметить», «стоит отметить», «в заключение», «давайте разберёмся».
-Без HTML, без длинного и среднего тире, без многоточия, без конструкции «не X, а Y». Без ссылок и @упоминаний. До 400 символов.
+Без HTML, без длинного и среднего тире, без многоточия, без конструкции «не X, а Y». Без ссылок, без ссылки на Telegram и без @упоминаний. До 500 символов.
 Ответ JSON: {"text":"..."}`
 
 func (s *Service) shorten(ctx context.Context, source, link string) (string, error) {
@@ -40,11 +44,20 @@ func (s *Service) shorten(ctx context.Context, source, link string) (string, err
 	if err != nil {
 		return "", err
 	}
+	if skipReply(res.Content) {
+		return "", errSkip
+	}
 	var out struct {
 		Text string `json:"text"`
 	}
 	if json.Unmarshal([]byte(res.Content), &out) != nil || strings.TrimSpace(out.Text) == "" {
+		if skipReply(out.Text) {
+			return "", errSkip
+		}
 		return Prepare(Fallback(plain), link), nil
+	}
+	if skipReply(out.Text) {
+		return "", errSkip
 	}
 	return Prepare(out.Text, link), nil
 }
@@ -135,6 +148,21 @@ func (s *Service) markFailed(ctx context.Context, postID int64, msg string) erro
 	return err
 }
 
+// markSkipped records a tragedy or LLM SKIP so the story is not retried.
+// threads_posts.status has no CHECK constraint, so skipped needs no migration.
+func (s *Service) markSkipped(ctx context.Context, post loadedPost, reason string) error {
+	_, err := s.Pool.Exec(ctx, `
+		INSERT INTO threads_posts (post_id, story_id, status, text, error)
+		VALUES ($1,$2,'skipped',$3,$4)
+		ON CONFLICT (post_id) DO UPDATE SET status='skipped', error=EXCLUDED.error, updated_at=now()
+		WHERE threads_posts.status NOT IN ('published','dry_run')`,
+		post.ID, post.StoryID, post.Text, reason)
+	if isUnique(err) {
+		return nil
+	}
+	return err
+}
+
 func isUnique(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
@@ -170,7 +198,7 @@ func (s *Service) dayState(ctx context.Context, now time.Time) (sent int, last t
 	var lastP *time.Time
 	err = s.Pool.QueryRow(ctx, `
 		SELECT count(*) FILTER (WHERE status IN ('published','dry_run','pending')),
-		       max(COALESCE(published_at, created_at))
+		       max(COALESCE(published_at, created_at)) FILTER (WHERE status IN ('published','dry_run','pending'))
 		FROM threads_posts
 		WHERE COALESCE(published_at, created_at) >= $1
 		  AND COALESCE(published_at, created_at) < $2`,
@@ -211,6 +239,9 @@ func (s *Service) candidates(ctx context.Context, now time.Time) ([]Candidate, e
 		}
 		if published != nil {
 			c.PublishedAt = *published
+		}
+		if IsTragedy(c.Text) {
+			continue
 		}
 		var items []pipeline.MediaItem
 		_ = json.Unmarshal(media, &items)
