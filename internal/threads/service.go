@@ -256,8 +256,11 @@ func (s *Service) publish(ctx context.Context, postID int64) error {
 	if err != nil {
 		return err
 	}
-	if ok && (row.Status == "published" || row.Status == "dry_run" || row.Status == "failed") {
+	if ok && (row.Status == "published" || row.Status == "dry_run" || row.Status == "failed" || row.Status == "skipped") {
 		return nil
+	}
+	if IsTragedy(post.Text) {
+		return s.markSkipped(ctx, post, "tragedy")
 	}
 	text := ""
 	creationID := ""
@@ -268,11 +271,17 @@ func (s *Service) publish(ctx context.Context, postID int64) error {
 	link := s.trailer(post)
 	if text == "" {
 		text, err = s.shorten(ctx, post.Text, link)
+		if errors.Is(err, errSkip) {
+			return s.markSkipped(ctx, post, "llm skip")
+		}
 		if err != nil {
 			return err
 		}
 		if text == "" {
 			return errors.New("threads: empty text")
+		}
+		if IsTragedy(text) {
+			return s.markSkipped(ctx, post, "tragedy")
 		}
 		claimed, err := s.claim(ctx, post, text)
 		if err != nil {
@@ -281,6 +290,8 @@ func (s *Service) publish(ctx context.Context, postID int64) error {
 		if !claimed {
 			return nil
 		}
+	} else if IsTragedy(text) {
+		return s.markSkipped(ctx, post, "tragedy")
 	}
 	if s.DryRun {
 		return s.markDryRun(ctx, postID, text)

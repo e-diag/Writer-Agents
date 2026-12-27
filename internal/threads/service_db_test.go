@@ -83,19 +83,88 @@ func seedPost(t *testing.T, pool *pgxpool.Pool, channel string, published time.T
 	return postID
 }
 
-func TestCandidatesPreferMetricsAndEdnews(t *testing.T) {
+func setPostText(t *testing.T, pool *pgxpool.Pool, id int64, text string) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(), `UPDATE posts SET text=$2 WHERE id=$1`, id, text)
+	require.NoError(t, err)
+}
+
+func TestCandidatesPreferThreadsFitAndSkipTragedies(t *testing.T) {
 	pool := testdb.Open(t)
 	now := msk(2026, 12, 16, 12, 0)
-	hot := seedPost(t, pool, "ednews", now.Add(-2*time.Hour), 0.3, 50, 2, 1, "", 11)
-	quiet := seedPost(t, pool, "ednews", now.Add(-time.Hour), 0.95, 0, 0, 0, "", 12)
+	wallet := seedPost(t, pool, "ednews", now.Add(-2*time.Hour), 0.3, 10, 0, 0, "", 11)
+	flop := seedPost(t, pool, "ednews", now.Add(-time.Hour), 0.95, 9000, 0, 0, "", 12)
+	tragedy := seedPost(t, pool, "ednews", now.Add(-time.Hour), 0.99, 50, 0, 0, "", 14)
 	_ = seedPost(t, pool, "edtech", now.Add(-time.Hour), 0.99, 100000, 0, 0, "", 13)
+	setPostText(t, pool, wallet, "Цены на авто выросли, рубль просел.")
+	setPostText(t, pool, flop, "MrBeast устроил раздачу денег подписчикам.")
+	setPostText(t, pool, tragedy, "Умерла Татьяна Тарасова.")
 	svc := &Service{Pool: pool, Clock: testClock(), Now: func() time.Time { return now }}
 	got, err := svc.candidates(context.Background(), now)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
-	assert.Equal(t, hot, got[0].PostID)
-	assert.Equal(t, quiet, got[1].PostID)
+	assert.Equal(t, wallet, got[0].PostID, "wallet topic beats a high-view giveaway")
+	assert.Equal(t, flop, got[1].PostID)
 	assert.Equal(t, "https://t.me/ediagNews/11", got[0].Link)
+}
+
+func TestPlanSkipsSlotWhenOnlyTragediesRemain(t *testing.T) {
+	pool := testdb.Open(t)
+	now := msk(2026, 12, 16, 12, 0)
+	id := seedPost(t, pool, "ednews", now.Add(-time.Hour), 0.9, 20, 0, 0, "", 31)
+	setPostText(t, pool, id, "Умерла Татьяна Тарасова.")
+	alerts := &memAlerts{}
+	svc := &Service{
+		Pool: pool, Alerts: alerts, Log: slog.New(slog.DiscardHandler),
+		Enabled: true, Clock: testClock(), Now: func() time.Time { return now },
+		EnvToken: "t", UserID: "u",
+	}
+	err := svc.Plan(context.Background(), queue.Job{})
+	var retry *queue.RetryAt
+	require.ErrorAs(t, err, &retry)
+	assert.Contains(t, retry.Reason, "no ednews posts")
+	assert.Empty(t, alerts.keys)
+	var n int
+	require.NoError(t, pool.QueryRow(context.Background(), `SELECT count(*) FROM jobs WHERE kind=$1`, KindPublish).Scan(&n))
+	assert.Equal(t, 0, n)
+}
+
+func TestPublishSkipsTragedyAndLLMSKIPWithoutAlert(t *testing.T) {
+	pool := testdb.Open(t)
+	now := msk(2026, 12, 16, 12, 0)
+	alerts := &memAlerts{}
+	svc := &Service{
+		Pool: pool, LLM: &scriptLLM{text: "SKIP"}, Alerts: alerts,
+		Log: slog.New(slog.DiscardHandler), Enabled: true, Clock: testClock(),
+		Now: func() time.Time { return now }, EnvToken: "t", UserID: "u",
+		Client: &Client{BaseURL: "http://127.0.0.1"},
+	}
+	ctx := context.Background()
+
+	tragedy := seedPost(t, pool, "ednews", now.Add(-time.Hour), 0.8, 2, 0, 0, "", 41)
+	setPostText(t, pool, tragedy, "Умерла Татьяна Тарасова.")
+	require.NoError(t, svc.Publish(ctx, queue.Job{Payload: []byte(`{"post_id":` + itoa(tragedy) + `}`), Attempts: 1, MaxAttempts: 5}))
+	var status, reason string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status, error FROM threads_posts WHERE post_id=$1`, tragedy).Scan(&status, &reason))
+	assert.Equal(t, "skipped", status)
+	assert.Equal(t, "tragedy", reason)
+
+	clean := seedPost(t, pool, "ednews", now.Add(-30*time.Minute), 0.6, 10, 0, 0, "", 42)
+	setPostText(t, pool, clean, "Путин заявил о безработице в России.")
+	require.NoError(t, svc.Publish(ctx, queue.Job{Payload: []byte(`{"post_id":` + itoa(clean) + `}`), Attempts: 1, MaxAttempts: 5}))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status, error FROM threads_posts WHERE post_id=$1`, clean).Scan(&status, &reason))
+	assert.Equal(t, "skipped", status)
+	assert.Equal(t, "llm skip", reason)
+	assert.Empty(t, alerts.keys)
+
+	short := seedPost(t, pool, "ednews", now.Add(-20*time.Minute), 0.6, 10, 0, 0, "", 43)
+	setPostText(t, pool, short, "Короткий факт про цены.")
+	svc.LLM = &scriptLLM{text: "В городе погибли люди после взрыва."}
+	require.NoError(t, svc.Publish(ctx, queue.Job{Payload: []byte(`{"post_id":` + itoa(short) + `}`), Attempts: 1, MaxAttempts: 5}))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status, error FROM threads_posts WHERE post_id=$1`, short).Scan(&status, &reason))
+	assert.Equal(t, "skipped", status)
+	assert.Equal(t, "tragedy", reason)
+	assert.Empty(t, alerts.keys)
 }
 
 func TestPublishRecordsThreadAndSkipsASecondTime(t *testing.T) {
